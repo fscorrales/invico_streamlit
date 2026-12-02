@@ -6,7 +6,11 @@ Data required:
     - SIIF rcg01_uejp
     - SIIF gto_rpa03g (grupos 1-4)
     - SIIF rfondo07tp (PA6)
+    - SIIF rfondos04 (FAP: aperturas de caja chica; PA3/REV: viáticos)
     - SGF Resumen de Rendiciones Proveedores
+Data consumed by the back but NOT downloaded here (external):
+    - Icaro carga (depura obras), Slave honorarios (depura honorarios
+      con fallback si falta) y el nexo sscc_ctas_ctes (unifica cta_cte)
 Google Sheet:
     - https://docs.google.com/spreadsheets/d/1EBzBz17mtVzBmpAFznDyJf2RAJNspQyJQJaRD_WI5dE
 """
@@ -20,11 +24,22 @@ from typing import List
 import pandas as pd
 from playwright.async_api import async_playwright
 
-from src.automation.siif import GtoRpa03g, Rcg01Uejp, Rfondo07tp, login, logout
+from src.automation.siif import (
+    GtoRpa03g,
+    Rcg01Uejp,
+    Rfondo07tp,
+    Rfondos04,
+    login,
+    logout,
+)
 from src.constants.endpoints import Endpoints
 from src.services import fetch_data, fetch_dataframe, get_sgf_origenes, post_request
 
 BASE = Endpoints.CONTROL_OTROS_GASTOS.value
+# Tipos de rfondos04 que consume este control: FAP (paso 13 de la
+# depuración SIIF: aperturas de caja chica) y PA3/REV (paso de
+# viáticos de control_viaticos, que generate_siif_gastos usa).
+TIPOS_RFONDOS04: List[str] = ["FAP", "PA3", "REV"]
 
 
 # --------------------------------------------------
@@ -114,10 +129,13 @@ def sync_control_otros_gastos_from_sgf(
 async def sync_control_otros_gastos_from_siif(
     siif_username: str, siif_password: str, ejercicios: List[int]
 ) -> List[str]:
-    """Descarga y pushea al backend los 3 reportes SIIF del control:
+    """Descarga y pushea al backend los 4 reportes SIIF del control:
 
     - ``rcg01_uejp`` (por ejercicio)
     - ``rfondo07tp`` (PA6: regularizaciones de fondos)
+    - ``rfondos04`` (tipos FAP/PA3/REV: aperturas de caja chica y
+      viáticos — ``siif_rfondos04`` es la base del paso 13 de la
+      depuración y del paso de viáticos)
     - ``gto_rpa03g`` (ejercicio × grupos de partida 1-4)
 
     Si una descarga no produce datos se avisa (⚠️) en los resultados y
@@ -139,7 +157,7 @@ async def sync_control_otros_gastos_from_siif(
         for ej in ejercicios:
             df_clean = await rcg01_uejp.download_and_process_report(ejercicio=ej)
             if df_clean is not None and not df_clean.empty:
-                json_data = df_clean.to_dict(orient="records")
+                json_data = dataframe_a_registros(df_clean)
                 response = post_request(
                     Endpoints.SIIF_RCG01_UEJP.value, json_body=json_data
                 )
@@ -153,7 +171,7 @@ async def sync_control_otros_gastos_from_siif(
         for ej in ejercicios:
             df_clean = await rfondo07tp.download_and_process_report(ejercicio=ej)
             if df_clean is not None and not df_clean.empty:
-                json_data = df_clean.to_dict(orient="records")
+                json_data = dataframe_a_registros(df_clean)
                 response = post_request(
                     Endpoints.SIIF_RFONDO07TP.value, json_body=json_data
                 )
@@ -161,6 +179,31 @@ async def sync_control_otros_gastos_from_siif(
             else:
                 print(f"⚠️ Rfondo07tp Ejercicio {ej}: descarga fallida o sin datos")
                 results.append(f"Ejercicio {ej}: ⚠️ Rfondo07tp sin datos")
+
+        # 🔹 Rfondos04 (FAP: aperturas de caja chica; PA3/REV: viáticos)
+        rfondos04 = Rfondos04(siif=connect_siif)
+        await rfondos04.go_to_reports()
+        for ej in ejercicios:
+            for tipo_comprobante in TIPOS_RFONDOS04:
+                df_clean = await rfondos04.download_and_process_report(
+                    ejercicio=ej, tipo_comprobante=tipo_comprobante
+                )
+                if df_clean is not None and not df_clean.empty:
+                    json_data = dataframe_a_registros(df_clean)
+                    response = post_request(
+                        Endpoints.SIIF_RFONDOS04.value, json_body=json_data
+                    )
+                    results.append(
+                        f"Rfondos04 Ejercicio {ej} {tipo_comprobante}: {response}"
+                    )
+                else:
+                    print(
+                        f"⚠️ Rfondos04 Ejercicio {ej} {tipo_comprobante}: "
+                        "descarga fallida o sin datos"
+                    )
+                    results.append(
+                        f"Ejercicio {ej} {tipo_comprobante}: ⚠️ Rfondos04 sin datos"
+                    )
 
         # 🔹 GtoRpa03g
         gto_rpa03g = GtoRpa03g(siif=connect_siif)
@@ -171,7 +214,7 @@ async def sync_control_otros_gastos_from_siif(
                     ejercicio=ej, grupo_partida=grupo
                 )
                 if df_clean is not None and not df_clean.empty:
-                    json_data = df_clean.to_dict(orient="records")
+                    json_data = dataframe_a_registros(df_clean)
                     response = post_request(
                         Endpoints.SIIF_GTO_RPA03G.value, json_body=json_data
                     )
