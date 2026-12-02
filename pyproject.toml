@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "invico-streamlit"
-version = "2.41.4"
+version = "2.42.0"
 description = "Dashboard de Control Presupuestario"
 authors = ["Fernando Corrales <fscpython@gmail.com>"]
 readme = "README.md"

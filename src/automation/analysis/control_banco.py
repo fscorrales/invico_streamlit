@@ -43,8 +43,11 @@ class Categoria(str, Enum):
     fonavi = "1.1 Ingreso FO.NA.VI."
     recuperos = "1.2 Cobranza de Cuotas de Viviendas"
     fondos_provinciales = "1.3 Ingreso Fondos Provinciales"
-    aporte_empresario = "1.4 Ingreso 3% Aporte Empresario"
-    haberes = "2.1 Pago al Personal"
+    # Nota: se reemplaza al miembro "aporte_empresario" (sin uso) por la
+    # categoría 1.4 definida para este control.
+    otros_ingresos = "1.4 Otros Ingresos"
+    haberes = "2.1.1 Pago al Personal"
+    haberes_erroneos = "2.1.2 Haberes Erróneos"
     contratistas = "2.2.1 Pago a Contratistas"
     proveedores = "2.2.2 Pago a Proveedores"
     retenciones = "2.2.3 Pago de Retenciones Contratistas y Proveedores"
@@ -63,6 +66,11 @@ class Categoria(str, Enum):
     viaticos = "2.6.1 Pago Anticipo de Viáticos (PA3 / PAV)"
     viaticos_reembolso = "2.6.2 Reembolso de Viático en exceso (373)"
     viaticos_reversion = "2.6.3 Reversion de Viático (Rev)"
+    debitos_bancarios = "2.7.1 Débitos Bancarios"
+    publicidad = "2.7.2 Publicidad"
+    seguros = "2.7.3 Seguros"
+    fondos_permanentes = "2.8 Fondos Permanentes / Caja Chica"
+    traspasos_internos = "2.9 Traspasos Internos (Netos)"
 
 
 # --------------------------------------------------
@@ -317,6 +325,13 @@ def generate_banco_siif(
         "2113-1-13": Categoria.viaticos.value,
         "4112-1-3": Categoria.viaticos_reembolso.value,
         "1141-1-4": Categoria.viaticos_reversion.value,
+        # Otros Ingresos (neteado por el aporte empresario → 1.4 neto = 0)
+        "5123-1-1": Categoria.otros_ingresos.value,
+        # Haberes erróneos (código 310 reconvertido a 6121-1-1 por el neteo)
+        "6121-1-1": Categoria.haberes_erroneos.value,
+        # Fondos permanentes / caja chica (apertura y reintegro)
+        "4112-1-1": Categoria.fondos_permanentes.value,
+        "4112-1-2": Categoria.fondos_permanentes.value,
     }
     df["clase"] = df["cta_contable"].map(conditions).fillna(df["clase"])
 
@@ -496,6 +511,15 @@ def generate_banco_sscc(
         "029": Categoria.viaticos.value,
         "040": Categoria.viaticos_reembolso.value,
         "005": Categoria.viaticos_reversion.value,
+        # --- Clasificaciones nuevas del control cruzado ---
+        "000": Categoria.traspasos_internos.value,  # transf. internas (neteo 004/034)
+        "057": Categoria.otros_ingresos.value,  # OTROS INGRESOS
+        "061": Categoria.haberes.value,  # JUDICIALES - HABERES (ret. a sueldos)
+        "206": Categoria.recuperos.value,  # AJUSTES CTAS. RECUPEROS - EGRESO
+        "208": Categoria.recuperos.value,  # OTROS CREDITOS RECUPEROS
+        "031": Categoria.debitos_bancarios.value,  # DEBITOS BANCARIOS
+        "033": Categoria.publicidad.value,  # PUBLICIDAD
+        "037": Categoria.fondos_permanentes.value,  # APERTURA CAJA CHICA
     }
     df["clase"] = df["cod_imputacion"].map(conditions).fillna(df["clase"])
 
@@ -514,14 +538,20 @@ def generate_banco_sscc(
         df["clase"],
     )
 
-    ## Pago a Proveedores
+    ## Pago a Proveedores: solo los códigos genuinos de proveedores.
+    ## 031/033/037/032 dejan de colarse acá: van a 2.7.1/2.7.2/2.8/2.7.3.
     df["clase"] = np.where(
-        (df["cod_imputacion"].isin(["023", "052", "031", "033", "037"]))
-        | (
-            (df["cod_imputacion"] == "032")  # Pago Renovación de Seguro
-            & (~df["concepto"].str.startswith("SEGURO"))
-        ),
+        df["cod_imputacion"].isin(["023", "052"]),
         Categoria.proveedores.value,
+        df["clase"],
+    )
+
+    ## Renovación de pólizas (032): seguros varios (transferencias HABITAT
+    ## de vida/incendio, p.ej.). Los conceptos que arrancan con "SEGURO"
+    ## se reasignan más abajo a 2.4.2 (seguro de honorarios).
+    df["clase"] = np.where(
+        df["cod_imputacion"] == "032",
+        Categoria.seguros.value,
         df["clase"],
     )
 
@@ -548,6 +578,26 @@ def generate_banco_sscc(
     )
     df["clase"] = np.where(
         (df["cod_imputacion"] == "005") & (df["cta_cte"] == "130832-07"),
+        Categoria.factureros_epam.value,
+        df["clase"],
+    )
+
+    ## Retenciones de sueldos depositadas con el código genérico 035
+    ## (p.ej. "PREVENCION ART SUELDOS"): pertenecen a 2.1.1 Pago al Personal,
+    ## no a retenciones de contratistas y proveedores.
+    df["clase"] = np.where(
+        (df["cod_imputacion"] == "035")
+        & (df["concepto"].fillna("").str.upper().str.contains("SUELDO")),
+        Categoria.haberes.value,
+        df["clase"],
+    )
+
+    ## Honorarios EPAM abonados con el código 043 (HONORARIOS FACTURAS)
+    ## desde la cta_cte 130832-07: en el SIIF se clasifican como EPAM por
+    ## cuenta corriente, por lo que el cruce debe alinearse (sin esto,
+    ## 2.3.1 y 2.4.1 se compensaban artificialmente por ~46,5M).
+    df["clase"] = np.where(
+        (df["cod_imputacion"] == "043") & (df["cta_cte"] == "130832-07"),
         Categoria.factureros_epam.value,
         df["clase"],
     )

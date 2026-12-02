@@ -125,6 +125,39 @@ def _render_subtotales_banco_cruzado(df: pd.DataFrame) -> None:
 
 
 # --------------------------------------------------
+def _resumen_anual(df: pd.DataFrame) -> pd.DataFrame:
+    """Resumen del cruce a nivel de **ejercicio + clase** (vista anual).
+
+    El control se revisa por año completo, no mes a mes: esta vista
+    agrega en el *front* —sin volver a tocar la API— las filas del
+    cruce (que vienen con granularidad ``ejercicio/mes/fecha/cta_cte``)
+    a un renglón por clase y ejercicio. La columna ``diferencia`` se
+    recalcula sobre las sumas (no se suma la diferencia fila a fila)
+    para que el total coincida exactamente con ``siif - sscc``.
+
+    Args:
+        df: Vista del cruce —ya filtrada por la barra de filtros— con
+            las columnas ``siif_importe``/``sscc_importe`` (y
+            ``ejercicio`` si existe; sin ella se agrupa solo por
+            ``clase``).
+
+    Returns:
+        DataFrame ordenado por ``ejercicio`` y ``clase`` con una fila
+        por combinación y las columnas de importes y diferencia.
+    """
+    group_cols = ["ejercicio", "clase"] if "ejercicio" in df.columns else ["clase"]
+    importes = [
+        col
+        for col in ("siif_importe", "sscc_importe")
+        if col in df.columns
+    ]
+    resumen = df.groupby(group_cols, as_index=False)[importes].sum()
+    if {"siif_importe", "sscc_importe"}.issubset(resumen.columns):
+        resumen["diferencia"] = resumen["siif_importe"] - resumen["sscc_importe"]
+    return resumen.sort_values(group_cols, kind="stable").reset_index(drop=True)
+
+
+# --------------------------------------------------
 def render(
     automation_func: Optional[Any] = None,
     skip_func: Optional[Any] = None,
@@ -219,10 +252,30 @@ def render(
         if df_vista.empty:
             st.info("No se encontraron resultados con los filtros de la barra.")
 
+        # Vista del cruce: detalle (mes/fecha/cta. cte.) o resumen anual
+        # por clase. El resumen agrega en el front —sin llamar a la API—
+        # porque el control se revisa a nivel de año completo.
+        vista = st.radio(
+            "Vista",
+            options=["Detalle", "Resumen anual por clase"],
+            horizontal=True,
+            key=f"{REPORTE}_vista",
+            help=(
+                "Detalle: filas del cruce por mes/fecha/cta. cte. "
+                "Resumen anual: un renglón por ejercicio y clase con el "
+                "total del año. Los filtros de la barra siguen aplicando "
+                "en ambas vistas."
+            ),
+        )
+
         # Definimos las columnas que NO queremos mostrar
-        first_cols = [
-            "ejercicio",
-        ]
+        if vista == "Resumen anual por clase":
+            df_vista = _resumen_anual(df_vista)
+            first_cols = ["ejercicio", "clase"]
+            df_key = f"{REPORTE}_df_anual"
+        else:
+            first_cols = ["ejercicio"]
+            df_key = f"{REPORTE}_df_control_banco_cruzado"
 
         # Generamos el orden dinámico: todas las de la vista que no estén
         # en la lista negra ni en CAMPOS_OCULTOS (id/_id se ocultan en la
@@ -235,7 +288,7 @@ def render(
 
         dataframe(
             df_vista,
-            key=f"{REPORTE}_df_control_banco_cruzado",
+            key=df_key,
             column_order=orden_dinamico,
             columnas_importe=tuple(col for col, _etq in COLUMNAS_SUBTOTALES),
         )
