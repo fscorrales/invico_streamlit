@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
-> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (35 tests)
-> Fecha: 02/12/2026 · Estado: **Fase B implementada, sin commit** (`git status`: 2 archivos modificados)
+> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (43 tests)
+> Fecha: 02/12/2026 · Estado: **Fases B y C implementadas, sin commit** (ver `git status`)
 
 ---
 
@@ -122,6 +122,39 @@ Probado: importe bruto, neto, fecha, `libramiento↔nro_original` (0 intersecci�
 
 ---
 
+## Fase C — Robustez ante el despertar del servidor (IMPLEMENTADO ✅)
+
+**Problema observado en runtime** (log del botón "Actualizar"):
+```
+✅ Snapshot Banco SIIF ejercicio 2026: {...added 12759...}
+❌ Error en compute_control_cruzado, ejercicio 2026: El servidor está despertando. Reintente en unos segundos...
+```
+Koyeb duerme la instancia; el control encadena ~30 GET + 2 POST grandes de
+corrido y un **HTTP 503** dentro de la ventana de reactivación abortaba
+`compute_control_cruzado` entero (snapshot SIIF ya persistido, SSCC/cruzado no).
+
+**Solución** en `src/services/api_client.py`:
+- Helper `_request_retrying(http_method, *args, **kwargs)`: reintenta hasta
+  `_REINTENTOS_MAX = 4` con backoff exponencial (`_REINTENTO_BACKOFF_S = 3.0`
+  → esperas 3s/6s/12s, 21s de tolerancia) ante `_ESTADOS_TRANSITORIOS =
+  {502, 503, 504}` y `_EXCEPCIONES_TRANSITORIAS = (ConnectError, ConnectTimeout)`
+  (seguro incluso en POST: la request nunca llegó a la app).
+- **NO** reintenta `ReadTimeout` ni 5xx reales: se propaga el error original
+  (AGENTS.md §3) y los call sites mantienen sus mensajes (`_handle_response`
+  sigue traduciendo el 503 final a "El servidor está despertando...").
+- Los 8 call sites envueltos: `fetch_data`, `fetch_json`, `fetch_excel_stream`,
+  `export_to_sheet`, `post_request`, `put_request`, `patch_request`,
+  `delete_request`. (`auth_service` queda fuera de alcance: el login es manual.)
+- Logging por consola en estilo del resto: `⏳ Respuesta transitoria (HTTP 503);
+  reintento 1/3 en 3s...`
+
+**Tests nuevos:** `tests/test_api_client_retry.py` (8 tests puros con
+`httpx`/`time.sleep` mockeados): recuperación tras 503, agotamiento con mensaje
+"despertando", 502/504, no-reintento de 500/ReadTimeout, ConnectError
+(reintento y agotamiento), y POST con 503.
+
+---
+
 ## Pendientes / próximos pasos
 1. **Recomputar snapshots** (botón "Actualizar" → `compute_control_cruzado` o modal "Omitir")
    contra el backend: hasta entonces la UI muestra literales viejos de clase.
@@ -141,7 +174,7 @@ Probado: importe bruto, neto, fecha, `libramiento↔nro_original` (0 intersecci�
 ## Comandos de verificación
 ```powershell
 ruff check src/automation/analysis/control_banco.py src/pages/controles/control_banco/control_cruzado.py
-python -m pytest -q          # 35 passed
+python -m pytest -q          # 43 passed
 python -m py_compile src\automation\analysis\control_banco.py src\pages\controles\control_banco\control_cruzado.py
 python -c "from src.automation.analysis.control_banco import Categoria; print(' | '.join(c.value for c in Categoria))"
 ```

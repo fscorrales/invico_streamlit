@@ -21,8 +21,9 @@ __all__ = [
 ]
 
 import json
+import time
 from io import BytesIO
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 import pandas as pd
@@ -32,6 +33,78 @@ from src.config import settings
 from src.utils.exceptions import APIConnectionError, APIResponseError
 
 BASE_URL = settings.BASE_URL
+
+# --- Reintentos ante estados transitorios del proxy (Koyeb) -------------
+# Koyeb duerme la instancia y, durante la reactivación, el proxy responde
+# 502/503/504 o rechaza la conexión. El control de banco encadena ~30 GET
+# + 2 POST grandes de corrido, lo que casi garantiza tocar esa ventana de
+# despertar: sin reintento, un solo 503 aborta `compute_control_cruzado`
+# entero (el snapshot SIIF queda actualizado pero el SSCC/cruzado no).
+_ESTADOS_TRANSITORIOS = frozenset({502, 503, 504})
+_REINTENTOS_MAX = 4  # 1 intento inicial + 3 reintentos
+_REINTENTO_BACKOFF_S = 3.0  # esperas: 3s, 6s y 12s (21s de tolerancia)
+# Conexión rechazada antes de llegar a la app (instancia dormida): la
+# request jamás llegó al backend, por lo que reintentar es seguro incluso
+# en POST. NO se reintentan errores de lectura (p.ej. ReadTimeout de un
+# payload pesado): reintentarlos multiplicaría la espera sin resolver.
+# Agotados los intentos se propaga SIEMPRE el error original
+# (AGENTS.md §3: los errores no se silencian).
+_EXCEPCIONES_TRANSITORIAS = (httpx.ConnectError, httpx.ConnectTimeout)
+
+
+# --------------------------------------------------
+def _request_retrying(
+    http_method: Callable[..., httpx.Response],
+    *args: Any,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Ejecuta una petición HTTP reintentando ante estados transitorios.
+
+    Reintenta hasta ``_REINTENTOS_MAX`` veces con backoff exponencial
+    (3s, 6s, 12s) cuando el proxy devuelve 502/503/504 o rechaza la
+    conexión (``ConnectError``/``ConnectTimeout``). Agotados los
+    intentos **propaga la excepción/estado original**: el manejo de
+    errores queda en el call site (``_handle_response`` convierte el
+    503 final en "El servidor está despertando. Reintente...").
+
+    Args:
+        http_method: ``httpx.get``/``post``/``put``/``patch``/``delete``.
+        *args: Argumentos posicionales (URL).
+        **kwargs: ``headers``, ``params``, ``json``, ``timeout``,
+            ``follow_redirects``, etc.
+
+    Returns:
+        La ``httpx.Response`` (tras los reintentos que hicieran falta),
+        lista para ``_handle_response``.
+
+    Raises:
+        httpx.RequestError: Si se agotan los reintentos de conexión o
+            el fallo no es reintentable; se propaga tal cual para que el
+            call site lo convierta en ``APIConnectionError``.
+    """
+    intento = 1
+    while True:
+        try:
+            response = http_method(*args, **kwargs)
+        except _EXCEPCIONES_TRANSITORIAS:
+            if intento >= _REINTENTOS_MAX:
+                raise
+            motivo = "conexión rechazada (instancia dormida?)"
+        else:
+            if (
+                response.status_code not in _ESTADOS_TRANSITORIOS
+                or intento >= _REINTENTOS_MAX
+            ):
+                return response
+            motivo = f"HTTP {response.status_code}"
+
+        espera_s = _REINTENTO_BACKOFF_S * (2 ** (intento - 1))
+        print(
+            f"⏳ Respuesta transitoria ({motivo}); reintento "
+            f"{intento}/{_REINTENTOS_MAX - 1} en {espera_s:.0f}s..."
+        )
+        time.sleep(espera_s)
+        intento += 1
 
 
 # --------------------------------------------------
@@ -82,7 +155,8 @@ def fetch_data(
     )
 
     try:
-        response = httpx.get(
+        response = _request_retrying(
+            httpx.get,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             params=clean_params,
@@ -146,7 +220,8 @@ def fetch_json(
     )
 
     try:
-        response = httpx.get(
+        response = _request_retrying(
+            httpx.get,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             params=clean_params,
@@ -228,7 +303,8 @@ def fetch_excel_stream(endpoint: str, params: dict):
                 clean_params[k] = v[0] if isinstance(v, list) else v
 
     try:
-        response = httpx.get(
+        response = _request_retrying(
+            httpx.get,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             params=clean_params,
@@ -276,7 +352,8 @@ def export_to_sheet(endpoint: str, params: Optional[dict[str, Any]] = None) -> A
     )
 
     try:
-        response = httpx.get(
+        response = _request_retrying(
+            httpx.get,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             params=clean_params,
@@ -307,7 +384,8 @@ def patch_request(
     headers = _get_headers()
 
     try:
-        response = httpx.patch(
+        response = _request_retrying(
+            httpx.patch,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             json=json_body,
@@ -352,7 +430,8 @@ def post_request(
     # --------------------------------------------
 
     try:
-        response = httpx.post(
+        response = _request_retrying(
+            httpx.post,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             json=json_body,
@@ -389,7 +468,8 @@ def put_request(
     # --------------------------------------------
 
     try:
-        response = httpx.put(
+        response = _request_retrying(
+            httpx.put,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             json=json_body,
@@ -413,7 +493,8 @@ def delete_request(
     headers = _get_headers(token=token)
 
     try:
-        response = httpx.delete(
+        response = _request_retrying(
+            httpx.delete,
             f"{BASE_URL}{endpoint}",
             headers=headers,
             timeout=settings.DEFAULT_TIMEOUT,
