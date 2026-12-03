@@ -55,25 +55,26 @@ tras "Ejecutar" y la descarga de reportes se reiniciaba en bucle.
 **Enum `Categoria` (24 miembros)** — renombres y altas:
 `otros_ingresos="1.4 Otros Ingresos"` (reemplaza al sin-uso `aporte_empresario`),
 `haberes="2.1.1 Pago al Personal"` (era "2.1"), `haberes_erroneos="2.1.2 Haberes Erróneos"`,
-`debitos_bancarios="2.7.1 Débitos Bancarios"`, `publicidad="2.7.2 Publicidad"`,
-`seguros="2.7.3 Seguros"`, `fondos_permanentes="2.8 Fondos Permanentes / Caja Chica"`,
+`debitos_bancarios="2.7 Débitos Bancarios"`,
+`cajas_chicas="2.8 Cajas Chicas"` (ex-fondos_permanentes; ver Fase D),
 `traspasos_internos="2.9 Traspasos Internos (Netos)"`.
 
 **`generate_banco_siif` — conditions dict:**
 ```python
 "5123-1-1": Categoria.otros_ingresos.value,
 "6121-1-1": Categoria.haberes_erroneos.value,
-"4112-1-1": Categoria.fondos_permanentes.value,
-"4112-1-2": Categoria.fondos_permanentes.value,
+"4112-1-1": Categoria.cajas_chicas.value,
+"4112-1-2": Categoria.cajas_chicas.value,
 ```
 **`generate_banco_sscc`:**
 ```python
 # conditions dict, además de los existentes:
 "000": traspasos_internos, "057": otros_ingresos, "061": haberes,
 "206": recuperos, "208": recuperos, "031": debitos_bancarios,
-"033": publicidad, "037": fondos_permanentes,
-# Proveedores purgado (antes incluía 031/032/033/037):
-df["cod_imputacion"].isin(["023", "052"])
+"037": cajas_chicas,
+# Proveedores (033 publicidad y 032 no-"SEGURO*" incluidos, ver Fase D):
+df["cod_imputacion"].isin(["023", "052", "033"])
+| ((cod == "032") & (~concepto.fillna("").str.startswith("SEGURO")))
 # 032 restante -> seguros (los "SEGURO*" se reasignan después a 2.4.2):
 df["cod_imputacion"] == "032"
 # al final:
@@ -107,6 +108,7 @@ Totales conservados (Δ≈0)  ✅
 ```
 Nuevas clases (dif. de un solo lado, ahora visibles): 2.7.1 −95,6M · 2.7.2 −42,8M ·
 2.7.3 −69,1M · 2.8 −11,6M · 1.4 −8,8M · 2.1.2 −1,84M · 2.9 +25 mil.
+> **⚠ Fase D superscribe esta tabla** (2.7.2/2.7.3 eliminadas; ver Fase D).
 
 ### Identificación de publicidad/seguros/débitos en SIIF → NEGATIVA (con evidencia)
 Probado: importe bruto, neto, fecha, `libramiento↔nro_original` (0 intersección) y CUIT.
@@ -152,6 +154,33 @@ corrido y un **HTTP 503** dentro de la ventana de reactivación abortaba
 `httpx`/`time.sleep` mockeados): recuperación tras 503, agotamiento con mensaje
 "despertando", 502/504, no-reintento de 500/ReadTimeout, ConnectError
 (reintento y agotamiento), y POST con 503.
+
+---
+
+## Fase D — Reorganización de categorías (IMPLEMENTADO ✅)
+
+Reordenamiento pedido sobre la Fase B:
+1. **`2.7.2 Publicidad` → `2.2.2 Pago a Proveedores`** y **`2.7.3 Seguros` →
+   `2.2.2`**: SSCC 033 volvió a la cláusula de proveedores y 032 sin
+   concepto "SEGURO*" volvió a su cláusula original (con `fillna("")` para
+   determinismo); se **eliminaron** los miembros `publicidad` y `seguros`
+   del enum y el bloque `032 → seguros`. Los `032 "SEGURO*"` siguen yéndose
+   a **2.4.2** (sin cambios).
+2. **`2.7.1 Débitos Bancarios` → `2.7 Débitos Bancarios`** (solo el valor).
+3. **`2.8 Fondos Permanentes / Caja Chica` → `2.8 Cajas Chicas`**; miembro
+   del enum renombrado `fondos_permanentes` → `cajas_chicas` (refs: SIIF
+   4112-1-1/1-2 y SSCC 037).
+
+**Validación 2026 (pandas sobre el libro; totales SIIF/SSCC conservados):**
+```
+2.2.2 Pago a Proveedores     +185,917,920 (original) → +78,718,801
+2.7 Débitos Bancarios                     (nueva) → +95,614,586
+2.8 Cajas Chicas                          (nueva) → +11,584,533 (SSCC; SIIF neto 0)
+2.7.2 / 2.7.3                           eliminadas (0 filas) ✓
+sin cambios: 2.3.1 +582,561 · 2.4.1 −1,512,903 · 2.2.3 +33,246,822 · NO Cat 0
+```
+Nota: respecto del estado intermedio de la Fase B (2.2.2 = −33,1M), el
+retorno de 033+032 a 2.2.2 lleva su DIF a **+78,7M**.
 
 ---
 

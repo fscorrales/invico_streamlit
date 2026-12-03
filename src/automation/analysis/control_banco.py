@@ -66,10 +66,8 @@ class Categoria(str, Enum):
     viaticos = "2.6.1 Pago Anticipo de Viáticos (PA3 / PAV)"
     viaticos_reembolso = "2.6.2 Reembolso de Viático en exceso (373)"
     viaticos_reversion = "2.6.3 Reversion de Viático (Rev)"
-    debitos_bancarios = "2.7.1 Débitos Bancarios"
-    publicidad = "2.7.2 Publicidad"
-    seguros = "2.7.3 Seguros"
-    fondos_permanentes = "2.8 Fondos Permanentes / Caja Chica"
+    debitos_bancarios = "2.7 Débitos Bancarios"
+    cajas_chicas = "2.8 Cajas Chicas"
     traspasos_internos = "2.9 Traspasos Internos (Netos)"
 
 
@@ -329,9 +327,9 @@ def generate_banco_siif(
         "5123-1-1": Categoria.otros_ingresos.value,
         # Haberes erróneos (código 310 reconvertido a 6121-1-1 por el neteo)
         "6121-1-1": Categoria.haberes_erroneos.value,
-        # Fondos permanentes / caja chica (apertura y reintegro)
-        "4112-1-1": Categoria.fondos_permanentes.value,
-        "4112-1-2": Categoria.fondos_permanentes.value,
+        # Cajas chicas (apertura/reintegro por fondos permanentes 4112)
+        "4112-1-1": Categoria.cajas_chicas.value,
+        "4112-1-2": Categoria.cajas_chicas.value,
     }
     df["clase"] = df["cta_contable"].map(conditions).fillna(df["clase"])
 
@@ -518,8 +516,7 @@ def generate_banco_sscc(
         "206": Categoria.recuperos.value,  # AJUSTES CTAS. RECUPEROS - EGRESO
         "208": Categoria.recuperos.value,  # OTROS CREDITOS RECUPEROS
         "031": Categoria.debitos_bancarios.value,  # DEBITOS BANCARIOS
-        "033": Categoria.publicidad.value,  # PUBLICIDAD
-        "037": Categoria.fondos_permanentes.value,  # APERTURA CAJA CHICA
+        "037": Categoria.cajas_chicas.value,  # APERTURA CAJA CHICA
     }
     df["clase"] = df["cod_imputacion"].map(conditions).fillna(df["clase"])
 
@@ -538,20 +535,18 @@ def generate_banco_sscc(
         df["clase"],
     )
 
-    ## Pago a Proveedores: solo los códigos genuinos de proveedores.
-    ## 031/033/037/032 dejan de colarse acá: van a 2.7.1/2.7.2/2.8/2.7.3.
+    ## Pago a Proveedores: códigos genuinos (023/052) más 033 (publicidad)
+    ## y 032 sin concepto "SEGURO*" (renovación de pólizas), que vuelven
+    ## a 2.2.2 según la reorganización de categorías. Los conceptos
+    ## "SEGURO*" se reasignan más abajo a 2.4.2 (seguro de honorarios).
+    ## 031 (débitos) y 037 (caja chica) quedan fuera: van a 2.7 y 2.8.
     df["clase"] = np.where(
-        df["cod_imputacion"].isin(["023", "052"]),
+        df["cod_imputacion"].isin(["023", "052", "033"])
+        | (
+            (df["cod_imputacion"] == "032")  # Pago Renovación de Seguro
+            & (~df["concepto"].fillna("").str.startswith("SEGURO"))
+        ),
         Categoria.proveedores.value,
-        df["clase"],
-    )
-
-    ## Renovación de pólizas (032): seguros varios (transferencias HABITAT
-    ## de vida/incendio, p.ej.). Los conceptos que arrancan con "SEGURO"
-    ## se reasignan más abajo a 2.4.2 (seguro de honorarios).
-    df["clase"] = np.where(
-        df["cod_imputacion"] == "032",
-        Categoria.seguros.value,
         df["clase"],
     )
 

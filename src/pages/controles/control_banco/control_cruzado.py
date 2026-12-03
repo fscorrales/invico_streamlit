@@ -146,11 +146,7 @@ def _resumen_anual(df: pd.DataFrame) -> pd.DataFrame:
         por combinación y las columnas de importes y diferencia.
     """
     group_cols = ["ejercicio", "clase"] if "ejercicio" in df.columns else ["clase"]
-    importes = [
-        col
-        for col in ("siif_importe", "sscc_importe")
-        if col in df.columns
-    ]
+    importes = [col for col in ("siif_importe", "sscc_importe") if col in df.columns]
     resumen = df.groupby(group_cols, as_index=False)[importes].sum()
     if {"siif_importe", "sscc_importe"}.issubset(resumen.columns):
         resumen["diferencia"] = resumen["siif_importe"] - resumen["sscc_importe"]
@@ -257,7 +253,7 @@ def render(
         # porque el control se revisa a nivel de año completo.
         vista = st.radio(
             "Vista",
-            options=["Detalle", "Resumen anual por clase"],
+            options=["Resumen anual por clase", "Detalle"],
             horizontal=True,
             key=f"{REPORTE}_vista",
             help=(
