@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
-> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (43 tests)
-> Fecha: 02/12/2026 · Estado: **Fases B y C implementadas, sin commit** (ver `git status`)
+> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (71 tests)
+> Fecha: 02-03/12/2026 · Estado: **Fases B, C, D, E y F implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
 
 ---
 
@@ -184,6 +184,95 @@ retorno de 033+032 a 2.2.2 lleva su DIF a **+78,7M**.
 
 ---
 
+## Fase E — Desagregación de débitos bancarios del SIIF (IMPLEMENTADO ✅)
+
+Los débitos bancarios (partida 355 SIIF) impactan en el libro del banco en
+**2111-1-1** y quedaban dentro de `2.2.2 Pago a Proveedores`. Ahora se
+desagregan a **`2.7 Débitos Bancarios`** cruzando contra los registros del
+control Débitos Bancarios (`src/automation/analysis/control_debitos_bancarios.py`):
+
+- **Fetch on-demand** vía helper `_fetch_debitos_bancarios_siif(ejercicio)`:
+  `GET /siif/gtoRpa03g?limit=0&ejercicio=X` + filtro `partida == "355"` en
+  cliente — los **mismos registros** que computa `generate_siif_debitos`
+  en el back (expone `nro_comprobante`, `importe` y `partida`).
+  ⚠ **Corrección tras error en runtime**: `GET /control/controlDebitosBancarios/generate`
+  **no sirve** para esto: devuelve el cruce AGREGADO por mes/cta_cte
+  (`cta_cte, debitosscc, diferencia, ejecutado_siif, ejercicio, mes`),
+  sin `nro_comprobante`/`importe`. Tampoco hace falta el join
+  `/siif/gtoRpa03g/joinedWithRcg01Uejp` (aporta `cta_cte`/`importe_total`,
+  que este cruce no usa). Sin registros o sin columna `partida`:
+  `print` de aviso / `APIResponseError` (los 2111-1-1 quedan en 2.2.2).
+- **Helpers puros** en `control_banco.py` (testables sin red):
+  - `_normalizar_nro_comprobante(v)`: `"00058/26" → "58"`, `"58" → "58"`,
+    `58.0 → "58"`, `"00000" → "0"` — resuelve `nro_original` (sin leading
+    zeros) vs `nro_comprobante` (formato `"00000/00"`).
+  - `_desagregar_debitos_bancarios(df, debitos_df)`: doble clave
+    **(nro normalizado, |importe| a 2 decimales)** + `cta_contable ==
+    "2111-1-1"`; aplica **después** de las reglas de factureros (último
+    manda); `debitos_df` vacío ⇒ sin cambios; columnas faltantes ⇒
+    `APIResponseError` ruidoso (§3 AGENTS.md).
+- **Tests**: `tests/test_control_banco_debitos.py` (14 tests: formatos de
+  nro, casos borde vacío/esquema, doble clave con abs/decimales, otras
+  cuentas/clases intactas, y fetch/filtro de `partida`).
+- **Sanity con datos reales del libro**: 6/6 filas sintéticas `2111-1-1`
+  → 2.7 (incluye `nro_original` float `58.0`); desalinear un importe en
+  0,01 deja de matchear.
+- **Impacto real**: no medible offline (los registros vienen del backend);
+  al recomputar: 2.2.2 baja y la columna SIIF de 2.7 deja de ser 0.
+
+---
+
+## Fase F — Cajas chicas vía rfondos04 FAP (IMPLEMENTADO ✅)
+
+Regla **ajustada con feedback del usuario**: dentro de **`4112-1-1`** (pata
+DÉBITO: su imp = −saldo es negativo, calzando con el signo del 037 del
+SSCC), solo los `nro_original` iguales al `nro_fondo` de las aperturas de
+caja chica (**rfondos04, `tipoComprobante=FAP`, SIN fondo permanente**)
+van a **`2.8 Cajas Chicas`**; el resto —incluida la pata `4112-1-2` y los
+demás asientos de fondos permanentes— queda en **`2.2.2 Pago a Proveedores`**.
+La exclusión del fondo permanente usa `_es_fondo_permanente(glosa)`:
+`"FONDO PERM" in glosa.upper()` — **misma regla exacta** del back de
+`control_otros_gastos` (``generate_siif_gastos`` agrega FAP "sin el fondo
+permanente").
+
+- `conditions` map (SIIF): `4112-1-1` y `4112-1-2` → **`proveedores`**
+  (antes ambos iban a `cajas_chicas`; el comentario lo documenta).
+- Helper `_fetch_aperturas_caja_chica_siif(ejercicio)`:
+  `GET /siif/rfondos04?limit=0&ejercicio=X&tipoComprobante=FAP` (param
+  camelCase según OpenAPI) **+ re-filtro client-side** por
+  `tipo_comprobante == "FAP"` (si el back no aplicara el filtro entrarían
+  PA3/REV y sus nros colisionarían) **+ exclusión del fondo permanente**
+  por glosa (`_es_fondo_permanente`). Columnas `tipo_comprobante`/`glosa`
+  ausentes ⇒ `APIResponseError`; vacío ⇒ `print` de aviso y todo queda en
+  2.2.2.
+- Helper `_marcar_cajas_chicas_siif(df, fap_df)`: máscara
+  `cta == "4112-1-1" & normalizar(nro_original) ∈ {normalizar(nro_fondo)}`
+  → `2.8`. Reutiliza `_normalizar_nro_comprobante` (tolera `"00073"`,
+  `73.0`, `"73"`); `nro_fondo` NaN descartado; sin nros ⇒ sin cambios.
+- Se aplica en `generate_banco_siif` después del bloque de débitos.
+
+**Estructura real del libro (2026)** — verificada antes de implementar:
+102 filas FPG por pata (`4112-1-1` D / `4112-1-2` C) con los **mismos 9
+`nro_original`**: 27, 58, 67, 68, 72, 73, 74, 157, 572. El nro **27
+concentra 1,79B** (fondo permanente grande → queda en 2.2.2); el resto
+suma ≈17,6M (escala de caja chica).
+
+**Sanity con datos reales** (FAP sintético = {73, 74, 572}): 7/204 filas
+4112 → 2.8, **solo `4112-1-1`**, imp **−2.530.692** (negativo ✓, signo
+coherente con SSCC 037 −11,6M), formats OK, total SIIF conservado.
+
+**Tests**: `tests/test_control_banco_cajas_chicas.py` (**14 tests**:
+params del fetch + re-filtro FAP + exclusión FONDO PERM, columna
+faltante, `_es_fondo_permanente` parametrizado ×6, marcado 4112-1-1,
+nro numérico, fap vacío, fap sin nro_fondo).
+
+**Resuelto con el feedback del usuario** (reemplaza la observación de
+signo anterior): se adoptó `4112-1-1` (pata débito, imp negativo) y la
+exclusión del fondo permanente por glosa. La pata `4112-1-2` de los
+fondos FAP queda en 2.2.2 (no se pidió moverla).
+
+---
+
 ## Pendientes / próximos pasos
 1. **Recomputar snapshots** (botón "Actualizar" → `compute_control_cruzado` o modal "Omitir")
    contra el backend: hasta entonces la UI muestra literales viejos de clase.
@@ -196,14 +285,15 @@ retorno de 033+032 a 2.2.2 lleva su DIF a **+78,7M**.
    cta 03 y años); requiere detalle **2025** (no está en el libro; SSCC sí está en
    `2025-bancoINVICO.csv`, SIIF en el snapshot `CONTROL_BANCO_SIIF`) y cruce de
    certificaciones (rcg01_uejp / PA6).
-5. Fase futura: cruce lote-SIIF↔SGF (script) y rcocc31 completo para comisiones.
+5. Fase futura: cruce lote-SIIF↔SGF (script) para publicidad/seguros; los
+   débitos bancarios ya se desagregan vía control partida 355 (Fase E).
 6. Opcional (Fase A): `playwright install chromium` para reintentar el repro del bug de
    Streamlit 1.55 con `_repro/` (archivos previos eliminados).
 
 ## Comandos de verificación
 ```powershell
 ruff check src/automation/analysis/control_banco.py src/pages/controles/control_banco/control_cruzado.py
-python -m pytest -q          # 43 passed
+python -m pytest -q          # 71 passed
 python -m py_compile src\automation\analysis\control_banco.py src\pages\controles\control_banco\control_cruzado.py
 python -c "from src.automation.analysis.control_banco import Categoria; print(' | '.join(c.value for c in Categoria))"
 ```

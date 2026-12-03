@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 from enum import Enum
-from typing import List
+from typing import Any, List
 
 import numpy as np
 import pandas as pd
@@ -34,7 +34,7 @@ from src.automation.siif import (
 )
 from src.constants.endpoints import Endpoints
 from src.services import fetch_dataframe, fetch_dataframe_paged, post_request
-from src.utils import sanitize_dataframe_for_json
+from src.utils import APIResponseError, sanitize_dataframe_for_json
 
 
 # -------------------------------------------------
@@ -69,6 +69,255 @@ class Categoria(str, Enum):
     debitos_bancarios = "2.7 Débitos Bancarios"
     cajas_chicas = "2.8 Cajas Chicas"
     traspasos_internos = "2.9 Traspasos Internos (Netos)"
+
+
+# --------------------------------------------------
+def _normalizar_nro_comprobante(valor: Any) -> str:
+    """Normaliza un número de comprobante para poder compararlo.
+
+    El SIIF trae ``nro_original`` sin leading zeros (``"58"``) y los
+    controles (rcg01_uejp / débitos bancarios) traen ``nro_comprobante``
+    con formato ``"00058/26"`` (leading zeros + sufijo ``/aa``). Se
+    corta el sufijo, se tolera el formato numérico (``58.0``) y se
+    quitan los ceros a la izquierda para poder cruzarlos.
+
+    Args:
+        valor: ``nro_original`` del SIIF, ``nro_comprobante`` del
+            control o ``nro_fondo`` de rfondos04 (str o numérico).
+
+    Returns:
+        Número normalizado sin leading zeros (``"58"``). Los vacíos
+        quedan como ``"0"`` para no generar claves huérfanas.
+    """
+    base = str(valor).split("/")[0].strip()
+    if base.endswith(".0"):  # por si viene numérico (58.0)
+        base = base[:-2]
+    return base.lstrip("0") or "0"
+
+
+# --------------------------------------------------
+def _desagregar_debitos_bancarios(
+    df: pd.DataFrame, debitos_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Pasa a ``2.7 Débitos Bancarios`` los pagos SIIF que coincidan.
+
+    En el libro del banco del SIIF los débitos bancarios (partida 355)
+    impactan en la cuenta ``2111-1-1`` y hoy quedan clasificados dentro
+    de ``2.2.2 Pago a Proveedores``. Este helper los desagrega cruzando
+    contra los registros del control Débitos Bancarios (SIIF partida 355
+    vs imputación 031 del banco) por **doble clave**:
+
+    - ``nro_original`` ↔ ``nro_comprobante`` normalizados
+      (:func:`_normalizar_nro_comprobante`);
+    - ``importe`` (``saldo`` absoluto del pago, redondeado a 2 decimales
+      de ambos lados para tolerar el signo y el ruido de punto flotante).
+
+    Args:
+        df: Libro SIIF del banco (columnas ``cta_contable``,
+            ``nro_original``, ``saldo`` y ``clase``).
+        debitos_df: Registros del control Débitos Bancarios
+            (``GET /control/controlDebitosBancarios/generate``) con
+            ``nro_comprobante`` e ``importe``. Vacío ⇒ sin cambios.
+
+    Returns:
+        El mismo ``df`` con la columna ``clase`` ajustada.
+
+    Raises:
+        APIResponseError: Si ``debitos_df`` no está vacío pero no trae
+            las columnas ``nro_comprobante``/``importe`` (cambio de
+            esquema del backend: se falla en silencio no, §3 AGENTS.md).
+    """
+    if debitos_df.empty:
+        return df
+    if not {"nro_comprobante", "importe"}.issubset(debitos_df.columns):
+        raise APIResponseError(
+            "El control Débitos Bancarios no expone nro_comprobante/importe. "
+            f"Columnas recibidas: {sorted(str(c) for c in debitos_df.columns)}"
+        )
+
+    claves_debitos = {
+        f"{_normalizar_nro_comprobante(nro)}|{round(abs(float(imp)), 2):.2f}"
+        for nro, imp in zip(
+            debitos_df["nro_comprobante"],
+            debitos_df["importe"],
+            strict=False,
+        )
+    }
+    clave_siif = (
+        df["nro_original"].map(_normalizar_nro_comprobante)
+        + "|"
+        + df["saldo"].abs().round(2).map("{:.2f}".format)
+    )
+    df["clase"] = np.where(
+        (df["cta_contable"] == "2111-1-1") & clave_siif.isin(claves_debitos),
+        Categoria.debitos_bancarios.value,
+        df["clase"],
+    )
+    return df
+
+
+# --------------------------------------------------
+def _fetch_debitos_bancarios_siif(ejercicio: int) -> pd.DataFrame:
+    """Trae los registros SIIF de débitos bancarios (partida 355).
+
+    Son los mismos que computa ``generate_siif_debitos`` en el backend
+    para el control Débitos Bancarios: ``gto_rpa03g`` del ejercicio
+    filtrado por partida 355 (expone ``nro_comprobante``, ``importe`` y
+    ``partida``). Se usa el crudo ``/siif/gtoRpa03g`` y NO
+    ``/control/controlDebitosBancarios/generate`` porque éste devuelve el
+    cruce AGREGADO por mes/cta_cte (``debitos_sscc``/``ejecutado_siif``/
+    ``diferencia``), sin las columnas necesarias para el cruce por
+    comprobante. Tampoco hace falta el join con ``rcg01_uejp``: aporta
+    ``cta_cte`` unificada e ``importe_total`` (que este cruce no usa —
+    de hecho ``generate_siif_debitos`` lo descarta).
+
+    Args:
+        ejercicio: Ejercicio a consultar.
+
+    Returns:
+        Registros de gto_rpa03g con ``partida == "355"`` (vacío si no
+        hay).
+
+    Raises:
+        APIResponseError: Si gto_rpa03g no expone la columna
+            ``partida`` (esquema cambiado; no se filtra en silencio).
+    """
+    df = fetch_dataframe(
+        Endpoints.SIIF_GTO_RPA03G.value,
+        params={"limit": 0, "ejercicio": int(ejercicio)},
+    )
+    if df.empty:
+        return df
+    if "partida" not in df.columns:
+        raise APIResponseError(
+            "gto_rpa03g no expone la columna partida: no se pueden "
+            "identificar los débitos bancarios (partida 355). "
+            f"Columnas: {sorted(str(c) for c in df.columns)}"
+        )
+    return (
+        df.loc[df["partida"].astype(str).str.strip() == "355"]
+        .reset_index(drop=True)
+    )
+
+
+# --------------------------------------------------
+def _es_fondo_permanente(glosa: Any) -> bool:
+    """True si la glosa identifica un fondo permanente.
+
+    Misma regla exacta que usa el backend de ``control_otros_gastos``
+    (``generate_siif_gastos``): las aperturas FAP se agregan **sin el
+    fondo permanente**, porque el fondo permanente no es una caja chica.
+
+    Args:
+        glosa: Glosa del registro rfondos04 (o None).
+
+    Returns:
+        True si contiene "FONDO PERM" (sin distinguir mayúsculas).
+    """
+    return "FONDO PERM" in str(glosa or "").upper()
+
+
+# --------------------------------------------------
+def _fetch_aperturas_caja_chica_siif(ejercicio: int) -> pd.DataFrame:
+    """Trae las aperturas de caja chica de rfondos04 (tipo FAP).
+
+    Es el mismo reporte que usa ``control_otros_gastos`` para identificar
+    cajas chicas (``TIPOS_RFONDOS04`` arranca con FAP). Se pide al
+    backend ya filtrado por ``tipoComprobante=FAP`` y además se re-filtra
+    en cliente: si el backend no aplicara el filtro, entrarían PA3/REV
+    (viáticos) y sus nros de fondo colisionarían con los de 4112.
+
+    Se excluyen además los registros de **fondo permanente** (glosa con
+    "FONDO PERM"), igual que el back de ``control_otros_gastos``
+    (``_es_fondo_permanente``): no son cajas chicas.
+
+    Args:
+        ejercicio: Ejercicio a consultar.
+
+    Returns:
+        Registros rfondos04 con ``tipo_comprobante == "FAP"`` y sin
+        fondo permanente (vacío si no hay).
+
+    Raises:
+        APIResponseError: Si rfondos04 no expone ``tipo_comprobante`` ni
+            ``glosa`` (sin glosa no se podría excluir el fondo
+            permanente; no se falla en silencio).
+    """
+    df = fetch_dataframe(
+        Endpoints.SIIF_RFONDOS04.value,
+        params={
+            "limit": 0,
+            "ejercicio": int(ejercicio),
+            "tipoComprobante": "FAP",
+        },
+    )
+    if df.empty:
+        return df
+    faltantes = {"tipo_comprobante", "glosa"} - set(df.columns)
+    if faltantes:
+        raise APIResponseError(
+            f"rfondos04 no expone {sorted(faltantes)}: no se pueden "
+            "identificar las aperturas de caja chica (FAP) ni excluir el "
+            "fondo permanente. "
+            f"Columnas: {sorted(str(c) for c in df.columns)}"
+        )
+    mask_fap = (
+        df["tipo_comprobante"].astype(str).str.strip().str.upper() == "FAP"
+    )
+    mask_fondo_perm = df["glosa"].map(_es_fondo_permanente)
+    return df.loc[mask_fap & ~mask_fondo_perm].reset_index(drop=True)
+
+
+# --------------------------------------------------
+def _marcar_cajas_chicas_siif(
+    df: pd.DataFrame, fap_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Pasa a ``2.8 Cajas Chicas`` las aperturas FAP dentro de 4112-1-1.
+
+    Regla del control: dentro de la cuenta ``4112-1-1`` (pata DÉBITO del
+    asiento: su imp = −saldo es negativo, igual que el 037 del SSCC)
+    solo los ``nro_original`` iguales al ``nro_fondo`` de las aperturas
+    de caja chica (rfondos04, tipo FAP, sin fondo permanente) van a 2.8;
+    el resto de los registros —incluida la pata ``4112-1-2`` y los demás
+    asientos de fondos permanentes— conserva su clase (4112 se mapea a
+    ``2.2.2 Pago a Proveedores`` en el conditions map). La comparación de
+    nros usa :func:`_normalizar_nro_comprobante` (tolera ``"00073"``,
+    ``73.0`` y ``"73"``).
+
+    Args:
+        df: Libro SIIF del banco (columnas ``cta_contable``,
+            ``nro_original`` y ``clase``).
+        fap_df: Registros rfondos04 tipo FAP sin fondo permanente
+            (columna ``nro_fondo``). Vacío ⇒ sin cambios.
+
+    Returns:
+        El mismo ``df`` con la columna ``clase`` ajustada.
+
+    Raises:
+        APIResponseError: Si ``fap_df`` no vacío carece de ``nro_fondo``.
+    """
+    if fap_df.empty:
+        return df
+    if "nro_fondo" not in fap_df.columns:
+        raise APIResponseError(
+            "rfondos04 no expone la columna nro_fondo: no se pueden "
+            "identificar las cajas chicas. "
+            f"Columnas: {sorted(str(c) for c in fap_df.columns)}"
+        )
+    nros_fondo = {
+        _normalizar_nro_comprobante(nro)
+        for nro in fap_df["nro_fondo"]
+        if pd.notna(nro)
+    }
+    if not nros_fondo:
+        return df
+    clave_siif = df["nro_original"].map(_normalizar_nro_comprobante)
+    df["clase"] = np.where(
+        (df["cta_contable"] == "4112-1-1") & clave_siif.isin(nros_fondo),
+        Categoria.cajas_chicas.value,
+        df["clase"],
+    )
+    return df
 
 
 # --------------------------------------------------
@@ -327,9 +576,10 @@ def generate_banco_siif(
         "5123-1-1": Categoria.otros_ingresos.value,
         # Haberes erróneos (código 310 reconvertido a 6121-1-1 por el neteo)
         "6121-1-1": Categoria.haberes_erroneos.value,
-        # Cajas chicas (apertura/reintegro por fondos permanentes 4112)
-        "4112-1-1": Categoria.cajas_chicas.value,
-        "4112-1-2": Categoria.cajas_chicas.value,
+        # Fondos permanentes y otros pagos a proveedores: las aperturas de
+        # caja chica (rfondos04 FAP sobre 4112-1-1) se reclasifican a 2.8
+        "4112-1-1": Categoria.proveedores.value,
+        "4112-1-2": Categoria.proveedores.value,
     }
     df["clase"] = df["cta_contable"].map(conditions).fillna(df["clase"])
 
@@ -410,6 +660,32 @@ def generate_banco_siif(
         Categoria.factureros_epam.value,
         df["clase"],
     )
+
+    ## Débitos bancarios (partida 355): en el libro del banco del SIIF
+    ## impactan en 2111-1-1 (hoy dentro de 2.2.2 Pago a Proveedores) y se
+    ## desagregan a 2.7 cruzando nro_original ↔ nro_comprobante + importe
+    ## contra los registros SIIF que computa el control Débitos Bancarios
+    ## (mismos gto_rpa03g/partida 355 que generate_siif_debitos en el back).
+    debitos_bancarios_df = _fetch_debitos_bancarios_siif(ejercicio)
+    if debitos_bancarios_df.empty:
+        print(
+            f"⚠️ Débitos bancarios ej {ejercicio}: gto_rpa03g sin registros "
+            "de partida 355; los 2111-1-1 quedan en 2.2.2 Pago a Proveedores."
+        )
+    df = _desagregar_debitos_bancarios(df, debitos_bancarios_df)
+
+    ## Cajas chicas (rfondos04 FAP, sin fondo permanente): dentro de
+    ## 4112-1-1 (pata débito, imp negativo como el 037 del SSCC) solo los
+    ## nro_original iguales al nro_fondo de las aperturas FAP pasan a
+    ## 2.8 Cajas Chicas; el resto de los registros (fondos permanentes
+    ## y demás) queda en 2.2.2 Pago a Proveedores.
+    fap_df = _fetch_aperturas_caja_chica_siif(ejercicio)
+    if fap_df.empty:
+        print(
+            f"⚠️ Cajas chicas ej {ejercicio}: rfondos04 sin registros FAP; "
+            "los 4112-1-2 quedan en 2.2.2 Pago a Proveedores."
+        )
+    df = _marcar_cajas_chicas_siif(df, fap_df)
 
     # Ordenamos y seleccionamos columnas finales
     df["nro_entrada"] = pd.to_numeric(df["nro_entrada"], errors="coerce")
