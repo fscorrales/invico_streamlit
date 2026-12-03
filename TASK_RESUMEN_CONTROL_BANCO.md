@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
 > Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (71 tests)
-> Fecha: 02-03/12/2026 · Estado: **Fases B, C, D, E y F implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
+> Fecha: 02-03/12/2026 · Estado: **Fases B, C, D, E, F y G implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
 
 ---
 
@@ -53,7 +53,7 @@ tras "Ejecutar" y la descarga de reportes se reiniciaba en bucle.
 
 ### Cambios en `src/automation/analysis/control_banco.py`
 **Enum `Categoria` (24 miembros)** — renombres y altas:
-`otros_ingresos="1.4 Otros Ingresos"` (reemplaza al sin-uso `aporte_empresario`),
+`otros_ingresos="1.4 Otros Ingresos"` (reemplaza al sin-uso `aporte_empresario`) — *⚠ superscripto por la Fase G: 1.4 = Aporte Empresario; Otros Ingresos → 1.9*,
 `haberes="2.1.1 Pago al Personal"` (era "2.1"), `haberes_erroneos="2.1.2 Haberes Erróneos"`,
 `debitos_bancarios="2.7 Débitos Bancarios"`,
 `cajas_chicas="2.8 Cajas Chicas"` (ex-fondos_permanentes; ver Fase D),
@@ -270,6 +270,40 @@ nro numérico, fap vacío, fap sin nro_fondo).
 signo anterior): se adoptó `4112-1-1` (pata débito, imp negativo) y la
 exclusión del fondo permanente por glosa. La pata `4112-1-2` de los
 fondos FAP queda en 2.2.2 (no se pidió moverla).
+
+---
+
+## Fase G — Aporte Empresario como categoría 1.4 (IMPLEMENTADO ✅)
+
+Cambio pedido: en vez de **netear** el Aporte Empresario (bloque
+`if netear_aporte_empreario:` que duplicaba las filas en FSC con signo
+invertido, dejándolo en 0 en todos los granos), ahora queda **visible**:
+
+- Enum: nuevo `aporte_empresario = "1.4 Aporte Empresario"` y
+  `otros_ingresos` renombrado a **`"1.9 Otros Ingresos"`** (el SSCC 057
+  sigue mapeando a `otros_ingresos`: solo cambia el literal).
+- Se **eliminó** el bloque de neteo **y** el parámetro
+  `netear_aporte_empreario` de `generate_banco_siif` (único caller era
+  `compute_control_cruzado`, que no lo pasaba).
+- Reglas nuevas en `generate_banco_siif`:
+  - conditions: `5123-1-1` → `1.4` (pata ingreso);
+  - `np.where`: `2122-1-2 & auxiliar_1 == "337"` → `1.4` (pata gastos).
+    La regla de haberes ya excluía el 337 y las de embargo/mutual/seguro
+    usan otros auxiliares → sin conflicto; y el 337 **no** termina en
+    2.2.3 Retenciones.
+
+**Sanity 2026** (reconstruyendo el estado sin neteo: 596 copias FSC
+retiradas del `siif_db`):
+```
+1.4 pata ingreso (5123-1-1)     296 filas   +233.102.014,42
+1.4 pata gastos  (2122/337)     300 filas   -232.297.811,46
+1.4 TOTAL                                   +    804.202,96  (neto ≈ 0)
+TOTAL SIIF: con neteo -2.773.828.105,05 → sin neteo -2.773.023.902,09
+```
+Las dos patas se reflejan dentro de 1.4 (por eso el neto ≈ 0 — que era
+justamente lo que escondía el neteo); a nivel de fila/cta_cte/mes el
+cruce ahora muestra los montos reales y el residual +804.203 queda como
+diferencia real de la clase.
 
 ---
 

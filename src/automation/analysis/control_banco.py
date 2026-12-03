@@ -43,9 +43,8 @@ class Categoria(str, Enum):
     fonavi = "1.1 Ingreso FO.NA.VI."
     recuperos = "1.2 Cobranza de Cuotas de Viviendas"
     fondos_provinciales = "1.3 Ingreso Fondos Provinciales"
-    # Nota: se reemplaza al miembro "aporte_empresario" (sin uso) por la
-    # categoría 1.4 definida para este control.
-    otros_ingresos = "1.4 Otros Ingresos"
+    aporte_empresario = "1.4 Aporte Empresario"
+    otros_ingresos = "1.9 Otros Ingresos"
     haberes = "2.1.1 Pago al Personal"
     haberes_erroneos = "2.1.2 Haberes Erróneos"
     contratistas = "2.2.1 Pago a Contratistas"
@@ -458,7 +457,6 @@ def sync_control_banco_from_sscc(
 def generate_banco_siif(
     ejercicio: int,
     netear_pa6: bool = True,
-    netear_aporte_empreario: bool = True,
     netear_dev_haberes_erroneos: bool = True,
 ) -> pd.DataFrame:
     params = {"limit": 0, "ejercicio": ejercicio}
@@ -494,23 +492,6 @@ def generate_banco_siif(
             -1
         )
         df = pd.concat([df, pa6_pagados_df])
-
-    # Neteamos el Aporte Empresario tanto en ingresos como en gastos
-    if netear_aporte_empreario:
-        aporte_empresario_df = df.loc[df["cta_contable"] == "5123-1-1"].copy()
-        aporte_empresario_df["tipo_comprobante"] = "FSC"
-        aporte_empresario_df[columns_to_flip_sign] = aporte_empresario_df[
-            columns_to_flip_sign
-        ] * (-1)
-        df = pd.concat([df, aporte_empresario_df])
-        aporte_empresario_df = df.loc[
-            (df["cta_contable"] == "2122-1-2") & (df["auxiliar_1"] == "337")
-        ].copy()
-        aporte_empresario_df["tipo_comprobante"] = "FSC"
-        aporte_empresario_df[columns_to_flip_sign] = aporte_empresario_df[
-            columns_to_flip_sign
-        ] * (-1)
-        df = pd.concat([df, aporte_empresario_df])
 
     # Neteamos el código 310 de devolución de haberes erroneos tanto en ingresos como en gastos
     if netear_dev_haberes_erroneos:
@@ -572,8 +553,8 @@ def generate_banco_siif(
         "2113-1-13": Categoria.viaticos.value,
         "4112-1-3": Categoria.viaticos_reembolso.value,
         "1141-1-4": Categoria.viaticos_reversion.value,
-        # Otros Ingresos (neteado por el aporte empresario → 1.4 neto = 0)
-        "5123-1-1": Categoria.otros_ingresos.value,
+        # Aporte Empresario (antes neteado a 0 con el aux 337; ahora visible)
+        "5123-1-1": Categoria.aporte_empresario.value,
         # Haberes erróneos (código 310 reconvertido a 6121-1-1 por el neteo)
         "6121-1-1": Categoria.haberes_erroneos.value,
         # Fondos permanentes y otros pagos a proveedores: las aperturas de
@@ -582,6 +563,16 @@ def generate_banco_siif(
         "4112-1-2": Categoria.proveedores.value,
     }
     df["clase"] = df["cta_contable"].map(conditions).fillna(df["clase"])
+
+    ## Aporte Empresario (3% INVICO) — pata de gastos: antes se neteaba
+    ## contra el ingreso 5123-1-1 (ambos a 0); ahora queda visible en 1.4.
+    ## La regla de haberes de más abajo excluye el aux 337, así que no la
+    ## pisa, ni las de embargo/mutual/seguro (otros auxiliares).
+    df["clase"] = np.where(
+        (df["cta_contable"] == "2122-1-2") & (df["auxiliar_1"] == "337"),
+        Categoria.aporte_empresario.value,
+        df["clase"],
+    )
 
     ## Pago al personal (Haberes)
     df["clase"] = np.where(
