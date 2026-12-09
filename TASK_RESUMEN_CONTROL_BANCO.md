@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
-> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (71 tests)
-> Fecha: 02-03/12/2026 · Estado: **Fases B–I implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
+> Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (73 tests)
+> Fecha: 02-03/12/2026 · Estado: **Fases B–J implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
 
 ---
 
@@ -365,6 +365,53 @@ para verificar que los PAP regularizados ya no distorsionan la clase.
 
 ---
 
+## Fase J — Asiento 16411 (PA6, auxiliar "null") — visibilidad (IMPLEMENTADO ✅)
+
+**Síntoma**: el asiento 16411 (09/12/2026, `AJU`, D 1112-2-6 / C 1141-1-1
+por 3.817.696.859,2) no impactaba en Control Banco, y ni siquiera aparecía
+en el snapshot `siif_db`.
+
+**Diagnóstico (cadena de 3 eslabones, verificado con simulación)**:
+1. El renglón `1112-2-6` se descarta **por diseño** en
+   `generate_banco_siif` (pasa con todos los asientos).
+2. El renglón `1141-1-1` queda con `cta_cte = "null"` (auxiliar bancario
+   literal) → sin match en `ctas_ctes` → **`cta_cte = NaN`** (el mapa no
+   tiene ninguna fila "null": verificado en `ctas_ctes_cache`).
+3. **Back**: el schema `ControlBancoSIIFDocument` de `POST
+   /control/controlBanco/siif` marca **todos los campos `required` y los
+   strings no-nullables** → el `cta_cte: null` (o `desc: null`) viola el
+   modelo y el documento se descarta (mismo comportamiento documentado en
+   `control_otros_gastos`). → ausencia en `siif_db`.
+4. **Front**: aunque llegara, `compute_control_cruzado` agrupa con
+   `groupby(..., cta_cte)` y pandas **`dropna=True` descarta las claves
+   NaN en silencio** → la fila no llegaría al cruce.
+   *No es por `AJU`*: solo APE/CIE se filtran por tipo.
+
+**Fixes aplicados**:
+- `1141-1-1` (PA6) → **`2.2.1 Pago a Contratistas`** en el conditions map.
+- Nueva constante `CTA_SIN_MAPEAR = "SIN CTA/CTE"` + helper
+  `_rellenar_nulos_snapshot(df)`: antes del POST, `cta_cte` nulo →
+  sentinel y el resto de columnas `object` → `""` (payload siempre
+  válido para Pydantic).
+- **Fix 2** en `compute_control_cruzado`: `fillna(CTA_SIN_MAPEAR)` en
+  `siif.cta_cte` **y** `sscc.cta_cte` ANTES del groupby (cinturón y
+  tiradores: ninguna fila vuelve a desaparecer en silencio).
+
+**Sanity final**: la fila 16411 queda en el cruce como
+`2026 | 12/2026 | 09/12/2026 | 2.2.1 Pago a Contratistas | SIN CTA/CTE |
++3.817.696.859,2` y el POST no contiene nulos en columnas object.
+El libro Excel (01–11/2026) no tiene filas `1141-1-1` ni nulos en
+`cta_cte` → sin impacto en los números ya validados.
+
+**Tests**: `tests/test_control_banco_nulos.py` (2: relleno de nulos +
+groupby del cruce que conserva la fila).
+
+**Pendiente del usuario**: si tras recomputar el asiento sigue sin
+aparecer en `siif_db`, habría que revisar el handler del POST en el
+backend (cómo valida/doc por documento), que no está en este repo.
+
+---
+
 ## Pendientes / próximos pasos
 1. **Recomputar snapshots** (botón "Actualizar" → `compute_control_cruzado` o modal "Omitir")
    contra el backend: hasta entonces la UI muestra literales viejos de clase.
@@ -385,7 +432,7 @@ para verificar que los PAP regularizados ya no distorsionan la clase.
 ## Comandos de verificación
 ```powershell
 ruff check src/automation/analysis/control_banco.py src/pages/controles/control_banco/control_cruzado.py
-python -m pytest -q          # 71 passed
+python -m pytest -q          # 73 passed
 python -m py_compile src\automation\analysis\control_banco.py src\pages\controles\control_banco\control_cruzado.py
 python -c "from src.automation.analysis.control_banco import Categoria; print(' | '.join(c.value for c in Categoria))"
 ```

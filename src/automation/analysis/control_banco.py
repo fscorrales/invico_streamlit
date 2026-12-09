@@ -70,6 +70,14 @@ class Categoria(str, Enum):
     traspasos_internos = "2.9 Traspasos Internos (Netos)"
 
 
+# Valor de relleno para cta_cte sin mapear (auxiliar "null" u otro sin
+# correspondencia en ctas_ctes). Debe ser idéntico en
+# generate_banco_siif (POST al snapshot) y compute_control_cruzado
+# (groupby): el snapshot exige str no nulos y groupby(dropna=True)
+# descarta las claves NaN EN SILENCIO (el asiento 16411 desaparecía).
+CTA_SIN_MAPEAR = "SIN CTA/CTE"
+
+
 # --------------------------------------------------
 def _normalizar_nro_comprobante(valor: Any) -> str:
     """Normaliza un número de comprobante para poder compararlo.
@@ -320,6 +328,36 @@ def _marcar_cajas_chicas_siif(
 
 
 # --------------------------------------------------
+def _rellenar_nulos_snapshot(df: pd.DataFrame) -> pd.DataFrame:
+    """Completa los campos ``str`` nulos antes del POST al snapshot.
+
+    El modelo del back ``ControlBancoSIIFDocument`` marca **todos** los
+    campos como ``required`` y los strings como **no-nullables**: un
+    ``cta_cte``/``desc_cta_contable`` en ``null`` hace que la validación
+    de Pydantic rechace el documento y el backend lo descarte en silencio
+    (mismo comportamiento que ya se había observado en
+    ``control_otros_gastos``). Pasa cuando el asiento trae el auxiliar
+    bancario ``"null"`` (p.ej. asiento 16411, entrada PA6 de 3,8B).
+
+    - ``cta_cte`` → :data:`CTA_SIN_MAPEAR` (valor visible y distinguible en
+      el cruce).
+    - El resto de las columnas ``object`` (``desc_cta_contable``,
+      ``auxiliar_*``, etc.) → ``""``.
+    - Los numéricos y ``clase`` no se tocan (``clase`` nunca es nulo).
+
+    Args:
+        df: DataFrame final de ``generate_banco_siif`` (post-clasificación).
+
+    Returns:
+        El mismo ``df`` sin nulos en columnas ``object``.
+    """
+    df["cta_cte"] = df["cta_cte"].fillna(CTA_SIN_MAPEAR)
+    for col in df.select_dtypes(include="object").columns:
+        df[col] = df[col].fillna("")
+    return df
+
+
+# --------------------------------------------------
 async def sync_control_banco_from_siif(
     siif_username: str, siif_password: str, ejercicios: List[int]
 ) -> List[str]:
@@ -520,6 +558,7 @@ def generate_banco_siif(
         "2111-1-4": Categoria.proveedores.value,
         "2131-2-2": Categoria.proveedores.value,
         "2111-1-2": Categoria.contratistas.value,
+        "1141-1-1": Categoria.contratistas.value,  # PA6 → contratistas
         "2113-2-9": Categoria.escribanos.value,
         "2122-1-2": Categoria.retenciones.value,
         "2113-1-13": Categoria.viaticos.value,
@@ -690,6 +729,10 @@ def generate_banco_siif(
             "clase",
         ],
     ]
+
+    # Campos str requeridos/no-nullables del snapshot: sin este relleno el
+    # back descartaba los documentos con auxiliar "null" (asiento 16411).
+    df = _rellenar_nulos_snapshot(df)
 
     json_data = sanitize_dataframe_for_json(df).to_dict(orient="records")
     response = post_request(Endpoints.CONTROL_BANCO_SIIF.value, json_body=json_data)
@@ -883,10 +926,15 @@ def compute_control_cruzado(ejercicios: List[int]) -> None:
         try:
             groupby_cols = ["ejercicio", "mes", "fecha", "clase", "cta_cte"]
             siif = generate_banco_siif(ejercicio=ejercicio)
+            # Fix: groupby(dropna=True) descartaría EN SILENCIO las filas
+            # con cta_cte nulo (asiento 16411, auxiliar "null"); con el
+            # relleno quedan visibles bajo CTA_SIN_MAPEAR.
+            siif["cta_cte"] = siif["cta_cte"].fillna(CTA_SIN_MAPEAR)
             siif["saldo"] = siif["saldo"] * (-1)
             siif = siif.groupby(groupby_cols)["saldo"].sum().reset_index()
             siif = siif.rename(columns={"saldo": "siif_importe"})
             sscc = generate_banco_sscc(ejercicio=ejercicio)
+            sscc["cta_cte"] = sscc["cta_cte"].fillna(CTA_SIN_MAPEAR)
             sscc = sscc.groupby(groupby_cols)["importe"].sum().reset_index()
             sscc = sscc.rename(columns={"importe": "sscc_importe"})
             df = pd.merge(siif, sscc, how="outer", on=groupby_cols)
