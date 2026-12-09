@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
 > Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (71 tests)
-> Fecha: 02-03/12/2026 · Estado: **Fases B–H implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
+> Fecha: 02-03/12/2026 · Estado: **Fases B–I implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
 
 ---
 
@@ -335,6 +335,33 @@ A diferencia del Aporte Empresario (Fase G), este neteo **sí conservaba
 el total**: original + copia girada se anulaban en Haberes y la copia en
 6121 aportaba el monto a 2.1.2; al pasar el original a 2.1.2 sin copias,
 clase y total quedan **idénticos** con 10 filas menos.
+
+---
+
+## Fase I — Eliminación del neteo de PA6 (IMPLEMENTADO ✅)
+
+Cambio pedido: eliminar el bloque `if netear_pa6:` ("PA6 pagados y ya
+regularizados") — el ajuste se hará **directamente en la contabilidad de
+INVICO**, por lo que el neteo client-side sobra.
+
+- Se **eliminaron**: el bloque, el parámetro `netear_pa6`,
+  `columns_to_flip_sign` (quedó sin uso) y el **único GET a
+  `rcg01_uejp`** de `generate_banco_siif` (1 request menos por recomputo).
+- Los PAP quedan con la clase de su cuenta (conditions map).
+- Queda un comentario en el código que explica el porqué (historia).
+
+**⚠ Impacto medido en el libro actual (2026):** los FSC creados por este
+neteo son **512 copias** (de 1.118 FSC: 596 aporte + 10 haberes + 512
+PA6), todas dentro de **2.2.1 Contratistas**, neteando **+7.106.660.658,22**
+de imp — los originales PAP suman **−7.106.660.658,22**:
+```
+2.2.1 SIIF: -43.880.761.490,95 → -50.987.422.149,17 (Δ −7.106.660.658,22)
+TOTAL SIIF: -2.773.828.105,05  →  -9.880.488.763,27 (Δ −7.106.660.658,22)
+```
+Mientras no se aplique el ajuste contable en INVICO, el cruce mostrará
+esos −7,1B extra en 2.2.1 (DIF ≈ −6,76B vs SSCC −44,23B); **después del
+ajuste contable y la re-descarga de rcocc31**, recalcular con "Actualizar"
+para verificar que los PAP regularizados ya no distorsionan la clase.
 
 ---
 

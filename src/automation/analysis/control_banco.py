@@ -456,7 +456,6 @@ def sync_control_banco_from_sscc(
 # --------------------------------------------------
 def generate_banco_siif(
     ejercicio: int,
-    netear_pa6: bool = True,
 ) -> pd.DataFrame:
     params = {"limit": 0, "ejercicio": ejercicio}
     # rcocc31 supera los 47.000 registros por ejercicio: con limit=0 la
@@ -476,21 +475,10 @@ def generate_banco_siif(
     # Quitamos el cierre y la apertura
     df = df.loc[~df["tipo_comprobante"].isin(["APE", "CIE"])]
 
-    columns_to_flip_sign = ["debitos", "creditos", "saldo"]
-
-    # Neteamos los PA6 pagados y ya regularizados
-    if netear_pa6:
-        params = {"limit": 0, "ejercicio": ejercicio}
-        gastos_df = fetch_dataframe(Endpoints.SIIF_RCG01_UEJP.value, params=params)
-        pa6_pagados = gastos_df["nro_fondo"].unique().tolist()
-        pa6_pagados_df = df.loc[
-            (df["tipo_comprobante"] == "PAP") & (df["nro_original"].isin(pa6_pagados))
-        ].copy()
-        pa6_pagados_df["tipo_comprobante"] = "FSC"
-        pa6_pagados_df[columns_to_flip_sign] = pa6_pagados_df[columns_to_flip_sign] * (
-            -1
-        )
-        df = pd.concat([df, pa6_pagados_df])
+    # Nota (Fase I): se eliminó el neteo de "PA6 pagados y ya
+    # regularizados" (y con él, columns_to_flip_sign y el único GET a
+    # rcg01_uejp de esta función): el ajuste se hace directamente en la
+    # contabilidad de INVICO y los PAP quedan con la clase de su cuenta.
 
     # Agregamos la columna cta_cte desde auxiliar_1 de la cuenta 1112-2-6
     ctas_ctes_df = df.loc[
