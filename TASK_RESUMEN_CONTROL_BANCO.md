@@ -1,7 +1,7 @@
 # TASK: Control Banco Cruzado — Resumen de handoff
 
 > Repo: `D:\Datos INVICO\IT\invico_streamlit` · Python `.venv` · **Streamlit 1.55.0** · ruff · pytest (71 tests)
-> Fecha: 02-03/12/2026 · Estado: **Fases B, C, D, E, F y G implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
+> Fecha: 02-03/12/2026 · Estado: **Fases B–H implementadas** (B/C commiteadas en v2.42.0/v2.42.1)
 
 ---
 
@@ -304,6 +304,37 @@ Las dos patas se reflejan dentro de 1.4 (por eso el neto ≈ 0 — que era
 justamente lo que escondía el neteo); a nivel de fila/cta_cte/mes el
 cruce ahora muestra los montos reales y el residual +804.203 queda como
 diferencia real de la clase.
+
+---
+
+## Fase H — Haberes erróneos (aux 310) directo a 2.1.2 (IMPLEMENTADO ✅)
+
+Mismo patrón que la Fase G: en vez de netear la devolución de haberes
+erróneos (bloque `if netear_dev_haberes_erroneos:` que creaba 2 copias
+FSC: una en `6121-1-1` y una girada en `2122-1-2`, dejando el original en
+0 dentro de Haberes), el código **310 va directo a `2.1.2 Haberes Erróneos`**:
+
+- Se **eliminó** el bloque de neteo **y** el parámetro
+  `netear_dev_haberes_erroneos` de `generate_banco_siif` (único caller:
+  `compute_control_cruzado`, no lo pasaba).
+- Regla nueva: `np.where(2122-1-2 & auxiliar_1 == "310" → 2.1.2)`
+  colocada **después** de la regla de haberes (el aux 310, al no empezar
+  con "1", caía en 2.1.1) y sin conflicto con embargo/mutual/seguro
+  (otros auxiliares).
+- Comentario del conditions `6121-1-1` actualizado: si el libro trae esa
+  cuenta, sigue mapeando a 2.1.2.
+
+**Sanity 2026 (conservación exacta):**
+```
+copias FSC retiradas: 10  (12.366 → 12.356 filas)
+2.1.2 viejo (copias 6121-1-1):   5 filas   -1.844.852,95
+2.1.2 nuevo (originales 310):     5 filas   -1.844,95 → -1.844.852,95 (idéntico)
+TOTAL SIIF viejo: -2.773.828.105,05 → nuevo: -2.773.828,105,05 (Δ 0,00)
+```
+A diferencia del Aporte Empresario (Fase G), este neteo **sí conservaba
+el total**: original + copia girada se anulaban en Haberes y la copia en
+6121 aportaba el monto a 2.1.2; al pasar el original a 2.1.2 sin copias,
+clase y total quedan **idénticos** con 10 filas menos.
 
 ---
 

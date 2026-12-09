@@ -457,7 +457,6 @@ def sync_control_banco_from_sscc(
 def generate_banco_siif(
     ejercicio: int,
     netear_pa6: bool = True,
-    netear_dev_haberes_erroneos: bool = True,
 ) -> pd.DataFrame:
     params = {"limit": 0, "ejercicio": ejercicio}
     # rcocc31 supera los 47.000 registros por ejercicio: con limit=0 la
@@ -492,21 +491,6 @@ def generate_banco_siif(
             -1
         )
         df = pd.concat([df, pa6_pagados_df])
-
-    # Neteamos el código 310 de devolución de haberes erroneos tanto en ingresos como en gastos
-    if netear_dev_haberes_erroneos:
-        hab_erroneos_df = df.loc[
-            (df["cta_contable"] == "2122-1-2") & (df["auxiliar_1"] == "310")
-        ].copy()
-        if not hab_erroneos_df.empty:
-            hab_erroneos_df["tipo_comprobante"] = "FSC"
-            hab_erroneos_df["cta_contable"] = "6121-1-1"
-            df = pd.concat([df, hab_erroneos_df])
-            hab_erroneos_df["cta_contable"] = "2122-1-2"
-            hab_erroneos_df[columns_to_flip_sign] = hab_erroneos_df[
-                columns_to_flip_sign
-            ] * (-1)
-            df = pd.concat([df, hab_erroneos_df])
 
     # Agregamos la columna cta_cte desde auxiliar_1 de la cuenta 1112-2-6
     ctas_ctes_df = df.loc[
@@ -555,7 +539,8 @@ def generate_banco_siif(
         "1141-1-4": Categoria.viaticos_reversion.value,
         # Aporte Empresario (antes neteado a 0 con el aux 337; ahora visible)
         "5123-1-1": Categoria.aporte_empresario.value,
-        # Haberes erróneos (código 310 reconvertido a 6121-1-1 por el neteo)
+        # Haberes erróneos: si el libro trae 6121-1-1 (además del
+        # código 310 en 2122-1-2, ver la regla tras haberes)
         "6121-1-1": Categoria.haberes_erroneos.value,
         # Fondos permanentes y otros pagos a proveedores: las aperturas de
         # caja chica (rfondos04 FAP sobre 4112-1-1) se reclasifican a 2.8
@@ -588,6 +573,17 @@ def generate_banco_siif(
             & (df["cta_cte"] == "130832-04")
         ),
         Categoria.haberes.value,
+        df["clase"],
+    )
+
+    ## Devolución de haberes erróneos (aux 310): antes se neteaba con
+    ## copias FSC (6121-1-1 + contrapartida girada en 2122-1-2) y quedaba
+    ## en 0 dentro de haberes; ahora va directo a 2.1.2. Va DESPUÉS de la
+    ## regla de haberes porque el aux 310, al no empezar con "1", caía
+    ## ahí (y las reglas de embargo/mutual/seguro usan otros auxiliares).
+    df["clase"] = np.where(
+        (df["cta_contable"] == "2122-1-2") & (df["auxiliar_1"] == "310"),
+        Categoria.haberes_erroneos.value,
         df["clase"],
     )
 
