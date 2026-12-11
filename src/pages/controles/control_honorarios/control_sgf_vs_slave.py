@@ -42,6 +42,17 @@ URL_SHEET = "https://docs.google.com/spreadsheets/d/1fQhp1CdESnvqzrp3QMV5bFSHmGd
 # Mongo). Se excluyen de ``column_order``, lo que hace que Streamlit las
 # oculte sin perderlas del DataFrame.
 CAMPOS_OCULTOS: tuple[str, ...] = ("id", "_id")
+# Columnas de importes del cruce: se formatean como moneda en la grilla,
+# se suman en la franja de totales y son las que agrupa la vista de
+# resumen (las diferencias no se suman: se recalculan sobre las sumas).
+COLUMNAS_MONEDA: tuple[str, ...] = (
+    "sgf_importe_bruto",
+    "slave_importe_bruto",
+    "dif_importe_bruto",
+    "sgf_importe_neto",
+    "slave_importe_neto",
+    "dif_importe_neto",
+)
 # Filtros particulares de la grilla (frontend puro): se renderizan con
 # text_filters_bar() y se aplican en cascada con apply_text_filters()
 # sobre el DataFrame ya obtenido de la API, sin volver a tocar la API.
@@ -159,6 +170,68 @@ def _render_totales_sgf_vs_slave(df: pd.DataFrame) -> None:
 
 
 # --------------------------------------------------
+def _resumen_mensual(df: pd.DataFrame) -> pd.DataFrame:
+    """Resumen del cruce a nivel de **ejercicio + mes** (vista mensual).
+
+    El control se revisa mes a mes: esta vista agrega en el *front*
+    —sin volver a tocar la API— las filas del cruce (que vienen con
+    granularidad ``ejercicio/mes/cta_cte/beneficiario``) a un renglón
+    por mes y ejercicio. Las columnas de importes se parsean con
+    ``parse_moneda_ar`` antes de sumar (acepta tanto el número crudo de
+    la API como una cadena ya formateada) y las diferencias se
+    recalculan sobre las sumas (no se suma la diferencia fila a fila)
+    para que el total del mes coincida exactamente con ``sgf - slave``.
+
+    Args:
+        df: Vista del cruce —ya filtrada por la barra de filtros— con
+            las columnas de importes de :data:`COLUMNAS_MONEDA` (y
+            ``ejercicio``/``mes`` si existen; sin ellas se agrupa por
+            lo que haya disponible).
+
+    Returns:
+        DataFrame ordenado por ``ejercicio`` y ``mes`` con una fila por
+        combinación, las columnas de importes y las diferencias bruta y
+        netas.
+    """
+    group_cols: list[str] = [col for col in ("ejercicio", "mes") if col in df.columns]
+    if not group_cols:
+        return df.copy()
+
+    # Importes "base": las diferencias no se suman, se recalculan.
+    importes_base: tuple[str, ...] = (
+        "sgf_importe_bruto",
+        "slave_importe_bruto",
+        "sgf_importe_neto",
+        "slave_importe_neto",
+    )
+    columnas_importe: list[str] = [col for col in importes_base if col in df.columns]
+
+    resumen: pd.DataFrame = df[group_cols + columnas_importe].copy()
+    for columna in columnas_importe:
+        resumen[columna] = resumen[columna].apply(parse_moneda_ar)
+    resumen = resumen.groupby(group_cols, as_index=False)[columnas_importe].sum()
+
+    if {"sgf_importe_bruto", "slave_importe_bruto"}.issubset(resumen.columns):
+        resumen["dif_importe_bruto"] = (
+            resumen["sgf_importe_bruto"] - resumen["slave_importe_bruto"]
+        )
+    if {"sgf_importe_neto", "slave_importe_neto"}.issubset(resumen.columns):
+        resumen["dif_importe_neto"] = (
+            resumen["sgf_importe_neto"] - resumen["slave_importe_neto"]
+        )
+
+    # Mismo orden de columnas que el detalle (bruto y luego neto).
+    orden_importes: list[str] = [
+        col for col in COLUMNAS_MONEDA if col in resumen.columns
+    ]
+    return (
+        resumen[group_cols + orden_importes]
+        .sort_values(group_cols, kind="stable")
+        .reset_index(drop=True)
+    )
+
+
+# --------------------------------------------------
 def render(
     automation_func: Optional[Any] = None,
     skip_func: Optional[Any] = None,
@@ -225,14 +298,6 @@ def render(
 
     # 2. Mostrar resultados (usando session_state para que no desaparezcan)
     if not df.empty:
-        columnas_moneda = (
-            "sgf_importe_bruto",
-            "slave_importe_bruto",
-            "dif_importe_bruto",
-            "sgf_importe_neto",
-            "slave_importe_neto",
-            "dif_importe_neto",
-        )
         # Filtros particulares de la grilla (frontend puro, sin llamadas
         # a la API): declarativos en FILTROS_TABLA y aplicados en cascada.
         valores_filtro = text_filters_bar(FILTROS_TABLA, key_prefix=REPORTE)
@@ -259,10 +324,30 @@ def render(
         if df_vista.empty:
             st.info("No se encontraron resultados con los filtros de la barra.")
 
+        # Vista del cruce: detalle (mes/cta. cte./beneficiario) o
+        # resumen mensual por ejercicio. El resumen agrega en el front
+        # —sin llamar a la API— porque el control se revisa mes a mes.
+        vista = st.radio(
+            "Vista",
+            options=["Resumen mensual", "Detalle"],
+            horizontal=True,
+            key=f"{REPORTE}_vista",
+            help=(
+                "Detalle: filas del cruce por mes/cta. cte./beneficiario. "
+                "Resumen mensual: un renglón por ejercicio y mes con los "
+                "totales del mes. Los filtros de la barra siguen aplicando "
+                "en ambas vistas."
+            ),
+        )
+
         # Definimos las columnas que NO queremos mostrar
-        first_cols = [
-            "ejercicio",
-        ]
+        if vista == "Resumen mensual":
+            df_vista = _resumen_mensual(df_vista)
+            first_cols = ["ejercicio", "mes"]
+            df_key = f"{REPORTE}_df_mensual"
+        else:
+            first_cols = ["ejercicio"]
+            df_key = f"{REPORTE}_df_control_sgf_vs_slave"
 
         # Generamos el orden dinámico: todas las de la vista que no estén
         # en la lista negra ni en CAMPOS_OCULTOS (id/_id se ocultan en la
@@ -275,9 +360,9 @@ def render(
 
         dataframe(
             df_vista,
-            key=f"{REPORTE}_df_control_sgf_vs_slave",
+            key=df_key,
             column_order=orden_dinamico,
-            columnas_importe=columnas_moneda,
+            columnas_importe=COLUMNAS_MONEDA,
         )
 
         # Franja de totales: bruto SGF vs Slave y diferencias bruta/neta
