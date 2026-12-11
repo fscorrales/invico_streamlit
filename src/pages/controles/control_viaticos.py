@@ -200,6 +200,62 @@ def _render_totales_control_viaticos(df: pd.DataFrame) -> None:
 
 
 # --------------------------------------------------
+def _ordenar_control_viaticos(df: pd.DataFrame) -> pd.DataFrame:
+    """Ordena el cruce de viáticos según la prioridad de revisión.
+
+    Criterio (en este orden de precedencia):
+
+    1. Primero las filas con ``dif_gasto_total`` distinto de cero (o
+       nula -> se trata como 0.0 por ``parse_moneda_ar``), ordenadas
+       por el valor ABSOLUTO de la diferencia en orden descendente.
+       Al usar el absoluto, diferencias de igual magnitud pero signo
+       opuesto (p.ej. -5500 y 5500) quedan contiguas.
+    2. Después las filas sin diferencia (dif = 0 o nula).
+
+    En ambos grupos el empate se resuelve por ``nro_expte`` de menor a
+    mayor. El orden es estable (``kind="stable"``), de modo que filas
+    con igual clave conservan el orden previo del backend
+    (``ejercicio``, ``nro_expte``).
+
+    No muta el DataFrame recibido: trabaja sobre una copia local y
+    descarta las columnas auxiliares antes de devolverla.
+
+    Args:
+        df: DataFrame del control de viáticos (se espera que tenga las
+            columnas ``dif_gasto_total`` y ``nro_expte``).
+
+    Returns:
+        DataFrame ordenado (o el original sin cambios si está vacío o
+        no contiene la columna ``dif_gasto_total``).
+    """
+    if df.empty or "dif_gasto_total" not in df.columns:
+        return df
+
+    ordenado = df.copy()
+    abs_dif: pd.Series = (
+        ordenado["dif_gasto_total"].apply(parse_moneda_ar).abs()
+    )
+    ordenado["_abs_dif"] = abs_dif
+    # Tolerancia 0.01 (centavo) idéntica a la usada en
+    # control_sgf_vs_sscc.py para considerar que hay diferencia real.
+    ordenado["_tiene_dif"] = (abs_dif > 0.01).astype("int8")
+
+    by: list[str] = ["_tiene_dif", "_abs_dif"]
+    ascending: list[bool] = [False, False]
+    if "nro_expte" in ordenado.columns:
+        by.append("nro_expte")
+        ascending.append(True)
+
+    ordenado = ordenado.sort_values(
+        by=by,
+        ascending=ascending,
+        na_position="last",
+        kind="stable",
+    )
+    return ordenado.drop(columns=["_abs_dif", "_tiene_dif"])
+
+
+# --------------------------------------------------
 def render() -> None:
 
     mis_filtros = [
@@ -263,6 +319,11 @@ def render() -> None:
 
     # 2. Mostrar resultados (usando session_state para que no desaparezcan)
     if not df.empty:
+        # Reordenamos la grilla: primero las filas con diferencia de
+        # gasto total (por valor absoluto descendente) y, en segundo
+        # lugar, por nro_expte de menor a mayor.
+        df = _ordenar_control_viaticos(df)
+
         # Definimos las columnas que NO queremos mostrar
         first_cols = [
             "ejercicio",
