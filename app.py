@@ -88,6 +88,16 @@ def build_navigation() -> None:
     #     st.divider()  # Línea divisoria antes del menú de páginas
 
     pages: dict[str, list] = {
+        # Primera sección del sidebar y página por defecto (default=True):
+        # el Dashboard es lo primero que se ve tras iniciar sesión.
+        "Inicio": [
+            st.Page(
+                "src/pages/dashboard.py",
+                title="Dashboard",
+                icon="🏠",
+                default=True,
+            ),
+        ],
         "Controles": [
             st.Page(
                 "src/pages/controles/control_recursos/main_tabs.py",
