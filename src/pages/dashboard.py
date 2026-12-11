@@ -2,14 +2,14 @@
 Dashboard — Primera página que se ve tras iniciar sesión.
 
 Muestra el importe total de las diferencias encontradas en cada uno de
-los 9 controles (grilla de 3 × 3), con la misma cabecera que el resto
-de las páginas (título, filtro de ejercicio y botón Actualizar).
+los 11 controles (grilla de 3 columnas), con la misma cabecera que el
+resto de las páginas (título, filtro de ejercicio y botón Actualizar).
 
 El botón "Actualizar" abre el modal de credenciales con las dos rutas
 habituales:
 
 - **Ejecutar**: descarga secuencial de todos los reportes (SIIF, SSCC y
-  SGF) y recálculo de los 9 cruces.
+  SGF) y recálculo de los 11 cruces.
 - **Omitir**: saltea la descarga y recalcula los cruces con los datos ya
   presentes en la API.
 
@@ -33,19 +33,23 @@ from src.pages.controles import (
     control_obras,
     control_viaticos,
 )
+from src.pages.controles.control_banco import control_banco
 from src.pages.controles.control_escribanos import control_escribanos
 from src.pages.controles.control_honorarios import control_honorarios
 from src.pages.controles.control_icaro import control_icaro
 from src.pages.controles.control_icaro.control_anual import get_control_icaro_anual
+from src.pages.controles.control_otros_gastos import control_otros_gastos
 from src.pages.controles.control_recursos import (
     control_aporte_empresario,
     control_recursos,
 )
 from src.services import (
     get_control_aporte_empresario,
+    get_control_banco_cruzado,
     get_control_debitos_bancarios,
     get_control_haberes,
     get_control_obras,
+    get_control_otros_gastos_cruce_mensual,
     get_control_recursos,
     get_control_sgf_vs_slave,
     get_control_sgf_vs_sscc,
@@ -66,12 +70,12 @@ ESTRUCTURA_EXCLUIDA_ICARO: str = "01-00-00-03-354"
 # Tolerancia para contar una fila/mes con diferencias: un centavo
 # (misma usada en control_sgf_vs_sscc.py y control_viaticos.py).
 TOLERANCIA: float = 0.01
-# Cantidad de tarjetas por fila: 3 columnas × 3 filas = 9 tarjetas.
+# Cantidad de tarjetas por fila: 3 columnas (11 tarjetas = 3+3+3+2).
 NUM_COLUMNAS: int = 3
 # Clave del resumen de la última actualización en session_state.
 CLAVE_ULTIMO_PROCESO: str = "dashboard_ultimo_proceso"
 # Claves ``ejercicios_<clave>`` de los subreportes (pestañas incluidas)
-# de los 9 controles del Dashboard: se sincronizan con el ejercicio
+# de los 11 controles del Dashboard: se sincronizan con el ejercicio
 # elegido en el filtro para que los run_automation/run_skip encuentren
 # rango y para que las páginas de control abran con el mismo filtro.
 CLAVES_CONTROLES: tuple[str, ...] = (
@@ -88,6 +92,13 @@ CLAVES_CONTROLES: tuple[str, ...] = (
     "control_siif_vs_slave",
     "control_sgf_vs_sscc",
     "control_siif_vs_sgf",
+    "control_otros_gastos_siif",
+    "control_otros_gastos_sgf",
+    "control_otros_gastos_cruce_resto",
+    "control_otros_gastos_cruce_mensual",
+    "control_banco_cruzado",
+    "control_banco_siif",
+    "control_banco_sscc",
 )
 
 
@@ -269,6 +280,29 @@ def _metrica_debitos_bancarios(df: pd.DataFrame) -> MetricaControl | None:
 
 
 # --------------------------------------------------
+def _metrica_otros_gastos(df: pd.DataFrame) -> MetricaControl | None:
+    """Otros Gastos — Cruce Fondos Permanentes: ``dif_acum`` del último mes.
+
+    Los acumulados NO se suman (son acumulados): se toma el valor de la
+    última fila, igual que la franja "Dif. Acumulada" de la página. El
+    caption cuenta los meses con ``|dif_mes| > tolerancia``.
+    """
+    if "dif_acum" not in df.columns or df.empty:
+        return None
+    importe = float(parse_moneda_ar(df["dif_acum"].iloc[-1]))
+    registros = 0
+    if "dif_mes" in df.columns:
+        registros = int((_valores(df["dif_mes"]).abs() > TOLERANCIA).sum())
+    return MetricaControl(importe=importe, registros_con_dif=registros)
+
+
+# --------------------------------------------------
+def _metrica_banco(df: pd.DataFrame) -> MetricaControl | None:
+    """Control Banco (Cruzado): ``siif_importe - sscc_importe``."""
+    return _metrica_resta(df, "siif_importe", "sscc_importe")
+
+
+# --------------------------------------------------
 # Fuente única de verdad del resumen: un descriptor por tarjeta. El
 # orden define el orden de lectura de la grilla (filas de a
 # ``NUM_COLUMNAS``).
@@ -371,6 +405,30 @@ CONTROLES: tuple[ControlResumen, ...] = (
         fetch=get_control_debitos_bancarios,
         metrica=_metrica_debitos_bancarios,
     ),
+    ControlResumen(
+        clave="control_otros_gastos",
+        titulo="Otros Gastos",
+        icono="🧾",
+        pagina="src/pages/controles/control_otros_gastos/control_otros_gastos.py",
+        detalle=(
+            "Importe total de diferencias del Cruce Fondos Permanentes "
+            "(dif_acum del último mes)."
+        ),
+        fetch=get_control_otros_gastos_cruce_mensual,
+        metrica=_metrica_otros_gastos,
+    ),
+    ControlResumen(
+        clave="control_banco",
+        titulo="Control Banco",
+        icono="🏦",
+        pagina="src/pages/controles/control_banco/control_banco.py",
+        detalle=(
+            "Diferencia entre el total SIIF y el total SSCC del "
+            "Control Cruzado."
+        ),
+        fetch=get_control_banco_cruzado,
+        metrica=_metrica_banco,
+    ),
 )
 
 
@@ -400,10 +458,10 @@ class ProcesoControl(NamedTuple):
 
 
 # --------------------------------------------------
-# Los 9 procesos cubren TODAS las pestañas de los 9 controles: los
-# módulos de familia (ICARO, Honorarios y Escribanos) congelan todos
-# sus subreportes con un solo run_skip/run_automation, igual que en sus
-# propias páginas.
+# Los 11 procesos cubren TODAS las pestañas de los 11 controles: los
+# módulos de familia (ICARO, Honorarios, Escribanos, Otros Gastos y
+# Banco) congelan todos sus subreportes con un solo run_skip/
+# run_automation, igual que en sus propias páginas.
 PROCESOS: tuple[ProcesoControl, ...] = (
     ProcesoControl(
         titulo="Control Recursos",
@@ -466,6 +524,20 @@ PROCESOS: tuple[ProcesoControl, ...] = (
         clave="control_debitos_bancarios",
         skip=control_debitos_bancarios.run_skip,
         automatizar=control_debitos_bancarios.run_automation,
+        credenciales="siif_invico",
+    ),
+    ProcesoControl(
+        titulo="Otros Gastos",
+        clave="control_otros_gastos_cruce_mensual",
+        skip=control_otros_gastos.run_skip,
+        automatizar=control_otros_gastos.run_automation,
+        credenciales="siif_invico",
+    ),
+    ProcesoControl(
+        titulo="Control Banco",
+        clave="control_banco_cruzado",
+        skip=control_banco.run_skip,
+        automatizar=control_banco.run_automation,
         credenciales="siif_invico",
     ),
 )
@@ -586,7 +658,7 @@ async def run_automation(
     sgf_password: str,
     reporte: str,
 ) -> list[str]:
-    """Ejecuta la descarga de TODOS los reportes y recalcula los 9 cruces.
+    """Ejecuta la descarga de TODOS los reportes y recalcula los 11 cruces.
 
     Es el ``automation_callback`` del modal
     :func:`request_siif_sscc_and_sgf_credentials_modal`: recibe el
@@ -652,7 +724,7 @@ async def run_automation(
 
 # --------------------------------------------------
 def run_skip() -> list[str]:
-    """Omite la descarga y recalcula los 9 cruces (modal "Omitir").
+    """Omite la descarga y recalcula los 11 cruces (modal "Omitir").
 
     Sin credenciales: pide el cruce a la API para cada control con los
     datos ya presentes en la base (mismo alcance que ``run_automation``
@@ -807,7 +879,7 @@ def render() -> None:
         st.session_state[f"{REPORTE}_uploader_iteration"] = (
             st.session_state.get(f"{REPORTE}_uploader_iteration", 0) + 1
         )
-        # Los 9 controles se recalcularon: toda la caché de datos
+        # Los 11 controles se recalcularon: toda la caché de datos
         # quedó potencialmente desactualizada (mismo criterio que el
         # botón "Sincronizar Datos" del sidebar). Así también las
         # páginas de control muestran los snapshots frescos sin esperar
@@ -834,7 +906,7 @@ def render() -> None:
         endpoint="",
         description=(
             "Importe total de las diferencias encontradas en cada uno "
-            "de los 9 controles para el ejercicio seleccionado. Con "
+            "de los 11 controles para el ejercicio seleccionado. Con "
             "**Actualizar** puede descargar todos los reportes "
             "(Ejecutar) o recalcular los cruces con los datos ya "
             "cargados (Omitir)."
@@ -847,7 +919,8 @@ def render() -> None:
                 "SIIF: rci02, rcocc31 (1112-2-6, 2113-2-9 y 2122-1-2), "
                 "rf602, rf610, rdeu012, rcg01_uejp, gto_rpa03g, "
                 "rfondos04 y rfondo07tp. "
-                "SSCC's: Consulta/Resumen General de Movimientos. "
+                "SSCC's: Consulta/Resumen General de Movimientos y "
+                "Banco INVICO. "
                 "SGF: Resumen de Rendiciones Proveedores y Obras."
             ),
             skip_callback=run_skip,
@@ -873,7 +946,7 @@ def render() -> None:
         "ejercicio": ",".join(str(ejercicio) for ejercicio in ejercicios),
     }
 
-    # 5. Grilla de tarjetas (3 por fila = 9) con los snapshots del filtro.
+    # 5. Grilla de tarjetas (3 por fila = 11) con los snapshots del filtro.
     # CSS adaptivo del tamaño de los importes: ``st.metric`` trunca el
     # valor (nowrap + ellipsis) cuando el número no entra en la tarjeta,
     # en lugar de achicar la fuente. Convertimos la métrica en un

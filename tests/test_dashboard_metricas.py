@@ -9,9 +9,11 @@ las definiciones del módulo de la página).
 
 Reglas de cálculo que se blindan acá:
 
-- Recursos / Aporte Empresario: resta ``columna_a - columna_b``
+- Recursos / Aporte Empresario / Banco: resta ``columna_a - columna_b``
   (fila a fila; el total coincide con ``total_a - total_b``).
 - ICARO: el importe EXCLUYE la estructura ``01-00-00-03-354``.
+- Otros Gastos (Fondos Permanentes): ``dif_acum`` de la ÚLTIMA fila
+  (es acumulado, no se suma).
 - Tolerancia: solo cuentan como "con diferencias" los registros con
   ``|dif| > 0,01``.
 - Importes: aceptan número crudo o cadena formateada (``parse_moneda_ar``).
@@ -28,6 +30,7 @@ from src.pages.dashboard import (
     MetricaControl,
     PROCESOS,
     _metrica_aporte_empresario,
+    _metrica_banco,
     _metrica_columna,
     _metrica_debitos_bancarios,
     _metrica_escribanos,
@@ -35,6 +38,7 @@ from src.pages.dashboard import (
     _metrica_honorarios,
     _metrica_icaro_anual,
     _metrica_obras,
+    _metrica_otros_gastos,
     _metrica_recursos,
     _metrica_resta,
     _metrica_viaticos,
@@ -53,7 +57,7 @@ def _df(**columnas: list) -> pd.DataFrame:
 
 
 # ──────────────────────────────────────────────
-# Restas (Recursos y helper genérico)
+# Restas (Recursos, Banco y helper genérico)
 # ──────────────────────────────────────────────
 
 
@@ -89,6 +93,18 @@ def test_metrica_recursos_total_sin_clasificar() -> None:
     assert resumen is not None
     assert resumen.importe == pytest.approx(-40.0)  # 600 - 640
     assert resumen.registros_con_dif == 2
+
+
+# --------------------------------------------------
+def test_metrica_banco_total_siif_menos_sscc() -> None:
+    """Control Banco: diferencia entre total SIIF y total SSCC."""
+    df = _df(siif_importe=[100.0, 200.0], sscc_importe=[150.0, 140.0])
+
+    resumen = _metrica_banco(df)
+
+    assert resumen is not None
+    assert resumen.importe == pytest.approx(10.0)  # 300 - 290
+    assert resumen.registros_con_dif == 2  # -50 y +60
 
 
 # ──────────────────────────────────────────────
@@ -160,6 +176,27 @@ def test_suma_columna_diferencias(
 
 
 # ──────────────────────────────────────────────
+# Otros Gastos (acumulado)
+# ──────────────────────────────────────────────
+
+
+# --------------------------------------------------
+def test_otros_gastos_toma_dif_acum_de_la_ultima_fila() -> None:
+    """Fondos Permanentes: el acumulado NO se suma; se lee el último mes."""
+    df = _df(
+        mes=["01", "02", "03"],
+        dif_mes=[10.0, -4.0, 0.0],
+        dif_acum=[10.0, 6.0, 6.0],
+    )
+
+    resumen = _metrica_otros_gastos(df)
+
+    assert resumen is not None
+    assert resumen.importe == pytest.approx(6.0)  # NO 22 (=10-4+6)
+    assert resumen.registros_con_dif == 2  # meses 01 y 02
+
+
+# ──────────────────────────────────────────────
 # Casos borde: sin datos y formatos
 # ──────────────────────────────────────────────
 
@@ -177,6 +214,8 @@ def test_suma_columna_diferencias(
         _metrica_viaticos,
         _metrica_escribanos,
         _metrica_debitos_bancarios,
+        _metrica_otros_gastos,
+        _metrica_banco,
     ],
 )
 def test_metrica_devuelve_none_con_df_vacio(
@@ -204,10 +243,10 @@ def test_metrica_columna_acepta_importes_formateados() -> None:
 
 
 # --------------------------------------------------
-def test_dashboard_define_9_controles_y_9_procesos() -> None:
+def test_dashboard_define_11_controles_y_11_procesos() -> None:
     """Una tarjeta y un proceso de actualización por control, en el mismo orden."""
-    assert len(CONTROLES) == 9
-    assert len(PROCESOS) == 9
+    assert len(CONTROLES) == 11
+    assert len(PROCESOS) == 11
     assert [control.titulo for control in CONTROLES] == [
         proceso.titulo for proceso in PROCESOS
     ]
