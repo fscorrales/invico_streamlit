@@ -20,6 +20,9 @@ __all__ = [
     "get_control_banco_cruzado",
     "get_control_banco_siif",
     "get_control_banco_sscc",
+    "get_sscc_banco_invico",
+    "get_icaro_carga",
+    "get_icaro_retenciones",
     "get_control_otros_gastos_siif",
     "get_control_otros_gastos_sgf",
     "get_control_otros_gastos_cruce_resto",
@@ -36,7 +39,12 @@ import pandas as pd
 import streamlit as st
 
 from src.constants import Endpoints
-from src.services.api_client import fetch_data, fetch_dataframe, fetch_json
+from src.services.api_client import (
+    fetch_data,
+    fetch_dataframe,
+    fetch_dataframe_paged,
+    fetch_json,
+)
 from src.utils import get_cache_path
 
 
@@ -601,6 +609,98 @@ def get_control_banco_sscc(
     #         ["ejercicio", "mes", "grupo", "cta_cte"],
     #         ascending=[False, True, True, True],
     #     )
+
+    return df
+
+
+# --------------------------------------------------
+@st.cache_data(show_spinner="Consultando base de datos...", ttl="1d")
+def get_sscc_banco_invico(
+    params: dict[str, Any] | None = None, update_trigger: int = 0
+) -> pd.DataFrame:
+    """Movimientos de la colección ``sscc_banco_invico`` (Banco INVICO).
+
+    Paginado con :func:`fetch_dataframe_paged` por la misma razón que
+    ``generate_banco_sscc``: supera los 13.000 registros por ejercicio y
+    una única request con ``limit=0`` puede sufrir ``ReadTimeout``.
+
+    Args:
+        params: Filtros de query de la API (``ejercicio``,
+            ``queryFilter``, etc.).
+        update_trigger: Solo participa de la clave de caché (misma
+            convención que el resto de la capa); incrementar para
+            forzar la actualización.
+
+    Returns:
+        DataFrame con los movimientos, ordenados por ``ejercicio``
+        descendente y ``fecha`` descendente.
+    """
+    df = fetch_dataframe_paged(Endpoints.SSCC_BANCO_INVICO.value, params=params)
+    if not df.empty:
+        df = df.sort_values(
+            ["ejercicio", "fecha", "cta_cte"],
+            ascending=[False, False, True],
+        )
+
+    return df
+
+
+# --------------------------------------------------
+@st.cache_data(show_spinner="Consultando base de datos...", ttl="1d")
+def get_icaro_carga(
+    params: dict[str, Any] | None = None, update_trigger: int = 0
+) -> pd.DataFrame:
+    """Comprobantes de la colección ``icaro_carga``.
+
+    Args:
+        params: Filtros de query de la API (``ejercicio``,
+            ``queryFilter``, etc.).
+        update_trigger: Solo participa de la clave de caché; incrementar
+            para forzar la actualización.
+
+    Returns:
+        DataFrame con los comprobantes, ordenados como en la tabla
+        auxiliar de ICARO (``ejercicio``/``fecha``/``nro_comprobante``
+        descendentes).
+    """
+    df = fetch_dataframe(Endpoints.ICARO_CARGA.value, params=params)
+    if not df.empty:
+        df = df.sort_values(
+            ["ejercicio", "fecha", "nro_comprobante", "actividad", "partida", "fuente"],
+            ascending=[False, False, False, True, True, True],
+        )
+
+    return df
+
+
+# --------------------------------------------------
+@st.cache_data(show_spinner="Consultando base de datos...", ttl="1d")
+def get_icaro_retenciones(
+    params: dict[str, Any] | None = None, update_trigger: int = 0
+) -> pd.DataFrame:
+    """Retenciones de la colección ``icaro_retenciones``.
+
+    El nexo con ``icaro_carga`` es ``id_carga`` (la colección no tiene
+    ``cta_cte``): el filtrado por cuenta corriente se hace del lado de
+    la carga y luego se restringen estas filas a los ``id_carga``
+    resultantes.
+
+    Args:
+        params: Filtros de query de la API (``ejercicio``,
+            ``queryFilter``, etc.).
+        update_trigger: Solo participa de la clave de caché; incrementar
+            para forzar la actualización.
+
+    Returns:
+        DataFrame con las retenciones, ordenadas por ``ejercicio``
+        descendente, ``id_carga`` y ``codigo``.
+    """
+    df = fetch_dataframe(Endpoints.ICARO_RETENCIONES.value, params=params)
+    if not df.empty:
+        df = df.sort_values(
+            ["ejercicio", "id_carga", "codigo"],
+            ascending=[False, True, True],
+        )
 
     return df
 

@@ -136,7 +136,7 @@ def render(
         key=REPORTE,
         title=REPORTE.replace("_", " ").title(),
         endpoint=ENDPOINT,
-        description=f"La automatización y la exportación impactan en los 3 subreportes/pestañas. Datos exportados en [Google Sheet]({URL_SHEET}).",
+        description=f"La automatización y la exportación impactan en los 4 subreportes/pestañas. Datos exportados en [Google Sheet]({URL_SHEET}).",
         filters_config=mis_filtros,
         update_func=lambda: request_siif_and_sscc_credentials_modal(
             automation_func,

@@ -3,6 +3,7 @@ import streamlit as st
 from src.automation.analysis import control_banco
 from src.pages.controles.control_banco import (
     control_cruzado,
+    control_icaro_sscc,
     control_siif,
     control_sscc,
 )
@@ -76,10 +77,66 @@ def run_skip(reporte: str) -> None:
     control_banco.compute_control_cruzado(ejercicios=ejercicios)
 
 
+# Claves REPORTE de las 4 pestañas de la familia. El modal solo setea
+# ``{clave}_automation_success`` en la pestaña que lo disparó.
+FAMILIA_REPORTES: tuple[str, ...] = (
+    control_cruzado.REPORTE,
+    control_siif.REPORTE,
+    control_sscc.REPORTE,
+    control_icaro_sscc.REPORTE,
+)
+
+
+# --------------------------------------------------
+def _refresh_family_after_update() -> None:
+    """Refresco conjunto de la familia tras una actualización.
+
+    El modal solo setea ``{clave}_automation_success`` en la pestaña que
+    lo disparó; sin esta pasada, las demás pestañas servirían su cache de
+    ``@st.cache_data`` (mismo ``update_trigger``) con datos viejos hasta
+    el TTL de 1 día. Esto es crítico para la pestaña "ICARO vs SSCC",
+    que lee las colecciones crudas de SSCC Banco INVICO e ICARO: si el
+    botón se apretaba desde otra pestaña, ella no invalidaba su caché y
+    sus tablas no se movían (y al revés: desde ella, las otras 3
+    quedaban con caché vieja hasta el TTL).
+
+    Al detectar el flag: se limpian los flags de la familia y se
+    incrementa el trigger de LAS 4 pestañas para que sus grillas hagan
+    cache-miss y muestren los datos recién persistidos.
+
+    Se ejecuta al inicio de ``main()``, ANTES de que las pestañas
+    instancien sus widgets, por lo que no entra en conflicto con la
+    restricción de Streamlit de no modificar ``st.session_state`` de un
+    widget clave ya instanciado.
+    """
+    if not any(
+        st.session_state.get(f"{clave}_automation_success")
+        for clave in FAMILIA_REPORTES
+    ):
+        return
+
+    for clave in FAMILIA_REPORTES:
+        st.session_state[f"{clave}_automation_success"] = False
+        st.session_state[f"{clave}_uploader_iteration"] = (
+            st.session_state.get(f"{clave}_uploader_iteration", 0) + 1
+        )
+    st.rerun()
+
+
 # --------------------------------------------------
 def main() -> None:
-    tab_anual, tab_comprobantes, tab_pa6 = st.tabs(
-        ["Control Cruzado", "Banco SIIF", "Banco SSCC"], on_change="rerun"
+    # Si alguna pestaña terminó una actualización (flag de éxito),
+    # refrescamos el trigger de TODAS antes de renderizar los widgets.
+    _refresh_family_after_update()
+
+    tab_anual, tab_comprobantes, tab_pa6, tab_icaro = st.tabs(
+        [
+            "Control Cruzado",
+            "Banco SIIF",
+            "Banco SSCC",
+            "ICARO vs SSCC 130832-03",
+        ],
+        on_change="rerun",
     )
 
     if tab_anual.open:
@@ -90,6 +147,9 @@ def main() -> None:
 
     if tab_pa6.open:
         control_sscc.render(run_automation, run_skip)
+
+    if tab_icaro.open:
+        control_icaro_sscc.render(run_automation, run_skip)
 
 
 if __name__ == "__main__":

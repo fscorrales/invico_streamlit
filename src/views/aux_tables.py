@@ -69,6 +69,7 @@ def report_template(
     has_advanced_filter: bool = True,
     max_selections: Optional[int] = None,
     export_mode: Literal["excel", "sheet"] = "excel",
+    export_callback: Optional[Any] = None,
 ):
     """
     Vista reutilizable.
@@ -79,6 +80,14 @@ def report_template(
         muestra el botón de descarga y confirma vía ``st.toast`` (efímero
         y sin desplazar el layout; el link a la hoja vive en la
         descripción del reporte).
+    export_callback: Si se provee (junto a ``export_mode="excel"``), el
+        botón "Exportar" invoca este callback en lugar de
+        ``download_file()``: permite a la página ofrecer una exportación
+        calculada en frontend (p.ej. un Excel armado en la propia
+        página) sin endpoint backend. El callback debe dejar el binario
+        en ``st.session_state[f"temp_file_{key}"]`` para que aparezca el
+        botón "📥 GUARDAR EXCEL" (mismo contrato que ``download_file``).
+        ``None`` (default) conserva el flujo original.
     Cabecera: grilla de columnas de igual peso (en lugar de un container
     horizontal con anchos por contenido); con un solo filtro, la columna
     del filtro avanzado calza píxel a píxel con cada caja de
@@ -150,7 +159,14 @@ def report_template(
 
         if f"temp_file_{key}" not in st.session_state:
             if button_export("Exportar", key=f"button_export_{key}"):
-                download_file()
+                if export_callback is not None:
+                    # Export calculado por la propia página (frontend):
+                    # el backend no participa. Mismo contrato que
+                    # download_file(): dejar temp_file_{key} listo para
+                    # que el botón de descarga aparezca en el rerun.
+                    export_callback()
+                else:
+                    download_file()
         else:
             # Si hay archivo, el botón "Exportar" desaparece y aparece el de "Descargar"
             st.download_button(
