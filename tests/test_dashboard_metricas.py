@@ -17,6 +17,8 @@ Reglas de cálculo que se blindan acá:
 - Tolerancia: solo cuentan como "con diferencias" los registros con
   ``|dif| > 0,01``.
 - Importes: aceptan número crudo o cadena formateada (``parse_moneda_ar``).
+- Materialidad: ``|importe| / base * 100`` con semáforo ✅ < 0,5% ≤
+  ⚠️ < 2% ≤ 🔴; la serie ``mensual`` alimenta el gráfico de evolución.
 """
 
 from collections.abc import Callable
@@ -27,8 +29,13 @@ import pytest
 
 from src.pages.dashboard import (
     CONTROLES,
+    FAMILIA_GASTOS,
     MetricaControl,
     PROCESOS,
+    _base_control,
+    _caption_resumen,
+    _materialidad_pct,
+    _mensual,
     _metrica_aporte_empresario,
     _metrica_banco,
     _metrica_columna,
@@ -43,6 +50,7 @@ from src.pages.dashboard import (
     _metrica_resta,
     _metrica_viaticos,
     _normalizar_mensajes,
+    _semaforo,
 )
 
 # Raíz del proyecto: los paths de ``pagina`` son relativos a ella
@@ -265,3 +273,159 @@ def test_normalizar_mensajes_de_retornos_heterogeneos() -> None:
     assert _normalizar_mensajes(None) == []
     assert _normalizar_mensajes(["ok", 1]) == ["ok", "1"]
     assert _normalizar_mensajes("proceso finalizado") == ["proceso finalizado"]
+
+
+# ──────────────────────────────────────────────
+# Materialidad y semáforo
+# ──────────────────────────────────────────────
+
+
+# --------------------------------------------------
+@pytest.mark.parametrize(
+    ("importe", "base", "esperado"),
+    [
+        (5.0, 1000.0, pytest.approx(0.5)),
+        (-5.0, 1000.0, pytest.approx(0.5)),  # usa el valor absoluto
+        (0.0, 0.0, None),  # sin base no hay %
+        (5.0, None, None),
+    ],
+)
+def test_materialidad_pct(
+    importe: float, base: float | None, esperado: object
+) -> None:
+    """|importe| / |base| * 100; sin base (o nula) → None."""
+    assert _materialidad_pct(importe, base) == esperado
+
+
+# --------------------------------------------------
+@pytest.mark.parametrize(
+    ("pct", "esperado"),
+    [
+        (None, "ℹ️"),
+        (0.1, "✅"),
+        (0.49, "✅"),
+        (0.5, "⚠️"),  # el umbral OK es exclusivo
+        (1.9, "⚠️"),
+        (2.0, "🔴"),  # el umbral ALTO es exclusivo
+        (55.0, "🔴"),
+    ],
+)
+def test_semaforo_de_materialidad(pct: float | None, esperado: str) -> None:
+    """Semáforo ✅ < 0,5% ≤ ⚠️ < 2% ≤ 🔴 (ℹ️ sin datos)."""
+    assert _semaforo(pct) == esperado
+
+
+# --------------------------------------------------
+def test_caption_combina_registros_y_materialidad() -> None:
+    """Caption con estado de registros + semáforo y % sobre la base."""
+    haberes = next(c for c in CONTROLES if c.clave == "control_haberes")
+    resumen = MetricaControl(importe=50.0, registros_con_dif=3)
+
+    caption = _caption_resumen(resumen, haberes, base=1000.0)
+
+    # 50 / 1000 = 5% → 🔴
+    assert caption == (
+        "⚠️ 3 registros con diferencias · 🔴 5.00% s/ ejecutado SIIF"
+    )
+
+
+# --------------------------------------------------
+def test_caption_sin_registros_y_sin_base() -> None:
+    """Sin diferencias → solo el estado; sin base no agrega el %."""
+    haberes = next(c for c in CONTROLES if c.clave == "control_haberes")
+
+    assert (
+        _caption_resumen(MetricaControl(importe=0.0, registros_con_dif=0), haberes, 100.0)
+        == "✅ Sin diferencias"
+    )
+    assert (
+        _caption_resumen(MetricaControl(importe=1.0, registros_con_dif=2), haberes, None)
+        == "⚠️ 2 registros con diferencias"
+    )
+
+
+# --------------------------------------------------
+def test_base_control_suma_columna_base() -> None:
+    """Suma la columna base declarada; sin esa columna → None."""
+    recursos = next(c for c in CONTROLES if c.clave == "control_recursos")
+    df = _df(recursos_siif=[100.0, 250.0], depositos_banco=[0.0, 0.0])
+
+    assert _base_control(df, recursos) == pytest.approx(350.0)
+    assert _base_control(_df(otra_columna=[1.0]), recursos) is None
+
+
+# ──────────────────────────────────────────────
+# Serie mensual (gráfico de evolución)
+# ──────────────────────────────────────────────
+
+
+# --------------------------------------------------
+def test_metrica_genera_serie_mensual() -> None:
+    """La métrica agrega la diferencia por mes (índice ``mes``)."""
+    df = pd.DataFrame(
+        {"mes": ["01", "01", "02"], "diferencia": [10.0, 5.0, -3.0]}
+    )
+
+    resumen = _metrica_columna(df, "diferencia")
+
+    assert resumen is not None
+    assert resumen.mensual is not None
+    assert resumen.mensual.to_dict() == {"01": 15.0, "02": -3.0}
+
+
+# --------------------------------------------------
+def test_resta_genera_serie_mensual() -> None:
+    """La variante de resta también arma la serie por mes."""
+    df = _df(mes=["03", "03"], a=[100.0, 50.0], b=[80.0, 50.0])
+
+    resumen = _metrica_resta(df, "a", "b")
+
+    assert resumen is not None
+    assert resumen.mensual is not None
+    assert resumen.mensual.to_dict() == {"03": 20.0}
+
+
+# --------------------------------------------------
+def test_metrica_sin_mes_no_genera_serie() -> None:
+    """Sin columna ``mes`` (p. ej. ICARO Anual) no hay serie mensual."""
+    resumen = _metrica_columna(pd.DataFrame({"diferencia": [1.0]}), "diferencia")
+
+    assert resumen is not None
+    assert resumen.mensual is None
+
+
+# --------------------------------------------------
+def test_mensual_helper_devuelve_none_sin_mes() -> None:
+    """``_mensual`` corta temprano si el control no es mensual."""
+    assert _mensual(pd.DataFrame({"diferencia": [1.0]}), pd.Series([1.0])) is None
+
+
+# ──────────────────────────────────────────────
+# Familias (gráfico de participación en gastos)
+# ──────────────────────────────────────────────
+
+
+# --------------------------------------------------
+def test_familias_y_bases_declaradas() -> None:
+    """Cada control declara familia y base; los gastos son los 6 esperados."""
+    familias_permitidas = {"ingresos", "gastos", "fondos", "verificacion", "total"}
+    for control in CONTROLES:
+        assert control.familia in familias_permitidas
+        columna, etiqueta = control.base
+        assert columna
+        assert etiqueta
+
+    assert [c.titulo for c in CONTROLES if c.familia == FAMILIA_GASTOS] == [
+        "Control Obras",
+        "Control Haberes",
+        "Control Honorarios",
+        "Control Viáticos",
+        "Débitos Bancarios",
+        "Otros Gastos",
+    ]
+    por_clave = {c.clave: c.familia for c in CONTROLES}
+    assert por_clave["control_recursos"] == "ingresos"
+    assert por_clave["control_aporte_empresario"] == "ingresos"
+    assert por_clave["control_icaro_anual"] == "verificacion"
+    assert por_clave["control_escribanos"] == "fondos"
+    assert por_clave["control_banco"] == "total"

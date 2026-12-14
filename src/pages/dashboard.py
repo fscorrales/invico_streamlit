@@ -2,8 +2,10 @@
 Dashboard — Primera página que se ve tras iniciar sesión.
 
 Muestra el importe total de las diferencias encontradas en cada uno de
-los 11 controles (grilla de 3 columnas), con la misma cabecera que el
-resto de las páginas (título, filtro de ejercicio y botón Actualizar).
+los 11 controles, con la misma cabecera que el resto de las páginas
+(título, filtro de ejercicio y botón Actualizar). El contenido se
+organiza en 3 pestañas: métricas (grilla de 3 columnas), evolución
+mensual de la diferencia y participación en la ejecución de gastos.
 
 El botón "Actualizar" abre el modal de credenciales con las dos rutas
 habituales:
@@ -18,6 +20,12 @@ ejercicio elegido en el filtro y delegan en el ``run_automation`` /
 ``run_skip`` de cada módulo de control: no se duplica lógica de
 descarga ni de cómputo. El detalle de cada proceso (✅/❌ por control)
 queda en ``dashboard_ultimo_proceso`` y se muestra bajo la cabecera.
+
+Cada tarjeta muestra además el % de materialidad de la diferencia
+(|importe| / base de ejecución del control, con semáforo). Los dos
+gráficos de contexto se calculan con los DataFrames ya fetcheados en
+la pestaña de métricas (``@st.cache_data``): sin llamadas extra a la
+API.
 """
 
 from collections.abc import Callable
@@ -70,6 +78,15 @@ ESTRUCTURA_EXCLUIDA_ICARO: str = "01-00-00-03-354"
 # Tolerancia para contar una fila/mes con diferencias: un centavo
 # (misma usada en control_sgf_vs_sscc.py y control_viaticos.py).
 TOLERANCIA: float = 0.01
+# Semáforo de materialidad de la diferencia (% sobre la base del
+# control): menor a UMBRAL_MATERIALIDAD_OK → ✅, menor a
+# UMBRAL_MATERIALIDAD_ALTO → ⚠️, resto → 🔴.
+UMBRAL_MATERIALIDAD_OK: float = 0.5
+UMBRAL_MATERIALIDAD_ALTO: float = 2.0
+# Familia contable de los controles de GASTO (≈95% de la ejecución:
+# Obras ≈70%, Honorarios + Haberes ≈25%, resto ≈5%). Es la familia que
+# alimenta el gráfico de participación.
+FAMILIA_GASTOS: str = "gastos"
 # Cantidad de tarjetas por fila: 3 columnas (11 tarjetas = 3+3+3+2).
 NUM_COLUMNAS: int = 3
 # Clave del resumen de la última actualización en session_state.
@@ -109,10 +126,14 @@ class MetricaControl(NamedTuple):
     Attributes:
         importe: Importe total de las diferencias (puede ser negativo).
         registros_con_dif: Filas/meses con |diferencia| > tolerancia.
+        mensual: Diferencia agregada por mes (índice ``mes``), cuando el
+            control tiene esa granularidad; ``None`` si no hay columna
+            ``mes``. Alimenta el gráfico de evolución mensual.
     """
 
     importe: float
     registros_con_dif: int
+    mensual: pd.Series | None = None
 
 
 # --------------------------------------------------
@@ -125,6 +146,14 @@ class ControlResumen(NamedTuple):
         icono: Emoji del título.
         pagina: Path de la página del control (link "Ver control").
         detalle: Explicación del cálculo (tooltip del ``st.metric``).
+        familia: Agrupación conceptual: ``ingresos`` (Recursos y Aporte
+            Empresario), ``gastos`` (Obras, Honorarios, Haberes,
+            Viáticos, Débitos y Otros Gastos), ``fondos`` (Escribanos,
+            erogación bancaria sin ser ejecución de gastos),
+            ``verificacion`` (ICARO: SIIF ↔ cargas propias) y ``total``
+            (Control Banco, que engloba a los demás).
+        base: ``(columna, etiqueta)`` de la base de ejecución sobre la
+            que se calcula el % de materialidad de la diferencia.
         fetch: Función de servicios que trae el snapshot del control.
         metrica: Función que calcula la métrica desde el DataFrame.
     """
@@ -134,6 +163,8 @@ class ControlResumen(NamedTuple):
     icono: str
     pagina: str
     detalle: str
+    familia: Literal["ingresos", "gastos", "fondos", "verificacion", "total"]
+    base: tuple[str, str]
     fetch: Callable[..., pd.DataFrame]
     metrica: Callable[[pd.DataFrame], MetricaControl | None]
 
@@ -172,6 +203,7 @@ def _metrica_columna(df: pd.DataFrame, columna: str) -> MetricaControl | None:
     return MetricaControl(
         importe=float(valores.sum()),
         registros_con_dif=int((valores.abs() > TOLERANCIA).sum()),
+        mensual=_mensual(df, valores),
     )
 
 
@@ -200,7 +232,25 @@ def _metrica_resta(
     return MetricaControl(
         importe=float(diferencia.sum()),
         registros_con_dif=int((diferencia.abs() > TOLERANCIA).sum()),
+        mensual=_mensual(df, diferencia),
     )
+
+
+# --------------------------------------------------
+def _mensual(df: pd.DataFrame, diferencias: pd.Series) -> pd.Series | None:
+    """Agrega las diferencias por ``mes`` para el gráfico de evolución.
+
+    Args:
+        df: Snapshot del control (misma indexación que ``diferencias``).
+        diferencias: Serie de diferencias por fila.
+
+    Returns:
+        Serie con índice ``mes`` y la suma de diferencias de cada mes;
+        ``None`` si el control no tiene granularidad mensual.
+    """
+    if "mes" not in df.columns or df.empty:
+        return None
+    return diferencias.groupby(df["mes"]).sum()
 
 
 # --------------------------------------------------
@@ -224,6 +274,7 @@ def _metrica_aporte_empresario(df: pd.DataFrame) -> MetricaControl | None:
     return MetricaControl(
         importe=float(diferencia.sum()),
         registros_con_dif=int((diferencia.abs() > TOLERANCIA).sum()),
+        mensual=_mensual(df, diferencia),
     )
 
 
@@ -291,9 +342,16 @@ def _metrica_otros_gastos(df: pd.DataFrame) -> MetricaControl | None:
         return None
     importe = float(parse_moneda_ar(df["dif_acum"].iloc[-1]))
     registros = 0
+    mensual = None
     if "dif_mes" in df.columns:
-        registros = int((_valores(df["dif_mes"]).abs() > TOLERANCIA).sum())
-    return MetricaControl(importe=importe, registros_con_dif=registros)
+        dif_mes = _valores(df["dif_mes"])
+        registros = int((dif_mes.abs() > TOLERANCIA).sum())
+        mensual = _mensual(df, dif_mes)
+    return MetricaControl(
+        importe=importe,
+        registros_con_dif=registros,
+        mensual=mensual,
+    )
 
 
 # --------------------------------------------------
@@ -316,6 +374,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias: recursos SIIF - depósitos "
             "en el banco, sin clasificar por grupo."
         ),
+        familia="ingresos",
+        base=("recursos_siif", "recursos SIIF"),
         fetch=get_control_recursos,
         metrica=_metrica_recursos,
     ),
@@ -328,6 +388,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias: Recurso 3% (rci02) - "
             "Retención 337 (rcocc31)."
         ),
+        familia="ingresos",
+        base=("recurso", "recurso 3%"),
         fetch=get_control_aporte_empresario,
         metrica=_metrica_aporte_empresario,
     ),
@@ -340,6 +402,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias del Control Anual, excluyendo "
             f"la estructura {ESTRUCTURA_EXCLUIDA_ICARO}."
         ),
+        familia="verificacion",
+        base=("ejecucion_siif", "ejecución SIIF"),
         fetch=get_control_icaro_anual,
         metrica=_metrica_icaro_anual,
     ),
@@ -351,6 +415,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
         detalle=(
             "Importe total de diferencias: ejecución ICARO - bruto SGF."
         ),
+        familia="gastos",
+        base=("ejecutado_icaro", "ejecución ICARO"),
         fetch=get_control_obras,
         metrica=_metrica_obras,
     ),
@@ -360,6 +426,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
         icono="👷‍♂️",
         pagina="src/pages/controles/control_haberes.py",
         detalle="Importe total de diferencias: ejecutado SIIF - pagado SSCC.",
+        familia="gastos",
+        base=("ejecutado_siif", "ejecutado SIIF"),
         fetch=get_control_haberes,
         metrica=_metrica_haberes,
     ),
@@ -372,6 +440,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias en importe bruto "
             "(SGF vs Slave): dif_importe_bruto."
         ),
+        familia="gastos",
+        base=("sgf_importe_bruto", "bruto SGF"),
         fetch=get_control_sgf_vs_slave,
         metrica=_metrica_honorarios,
     ),
@@ -381,6 +451,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
         icono="🚗",
         pagina="src/pages/controles/control_viaticos.py",
         detalle="Importe total de diferencias: dif_gasto_total.",
+        familia="gastos",
+        base=("siif_gasto_total", "gasto total SIIF"),
         fetch=get_control_viaticos,
         metrica=_metrica_viaticos,
     ),
@@ -393,6 +465,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias en importe neto "
             "(SGF vs SSCC): dif_importe_neto."
         ),
+        familia="fondos",
+        base=("sgf_importe_neto", "neto SGF"),
         fetch=get_control_sgf_vs_sscc,
         metrica=_metrica_escribanos,
     ),
@@ -402,6 +476,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
         icono="💳",
         pagina="src/pages/controles/control_debitos_bancarios.py",
         detalle="Importe total de diferencias: ejecutado SIIF - débitos SSCC.",
+        familia="gastos",
+        base=("ejecutado_siif", "ejecutado SIIF"),
         fetch=get_control_debitos_bancarios,
         metrica=_metrica_debitos_bancarios,
     ),
@@ -414,6 +490,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Importe total de diferencias del Cruce Fondos Permanentes "
             "(dif_acum del último mes)."
         ),
+        familia="gastos",
+        base=("siif_rendido", "SIIF rendido"),
         fetch=get_control_otros_gastos_cruce_mensual,
         metrica=_metrica_otros_gastos,
     ),
@@ -426,6 +504,8 @@ CONTROLES: tuple[ControlResumen, ...] = (
             "Diferencia entre el total SIIF y el total SSCC del "
             "Control Cruzado."
         ),
+        familia="total",
+        base=("siif_importe", "total SIIF"),
         fetch=get_control_banco_cruzado,
         metrica=_metrica_banco,
     ),
@@ -798,11 +878,95 @@ def _render_ultimo_proceso() -> None:
 
 
 # --------------------------------------------------
+def _base_control(df: pd.DataFrame, control: ControlResumen) -> float | None:
+    """Suma la columna base del control (ejecución/recurso total).
+
+    Args:
+        df: Snapshot del control.
+        control: Descriptor con la tupla ``base`` (columna, etiqueta).
+
+    Returns:
+        Total de la columna; ``None`` si la columna no existe.
+    """
+    columna, _ = control.base
+    if columna not in df.columns or df.empty:
+        return None
+    return float(_valores(df[columna]).sum())
+
+
+# --------------------------------------------------
+def _materialidad_pct(importe: float, base: float | None) -> float | None:
+    """% de materialidad de la diferencia: ``|importe| / |base| * 100``.
+
+    Args:
+        importe: Importe total de la diferencia del control.
+        base: Total de la columna base; ``None`` o 0 → no calculable.
+
+    Returns:
+        Porcentaje en escala 0-100 o ``None``.
+    """
+    if base is None or base == 0:
+        return None
+    return abs(importe) / abs(base) * 100
+
+
+# --------------------------------------------------
+def _semaforo(pct: float | None) -> str:
+    """Semáforo de materialidad según los umbrales del Dashboard.
+
+    Args:
+        pct: Porcentaje de materialidad (``None`` → sin datos).
+
+    Returns:
+        ``✅`` menor a UMBRAL_MATERIALIDAD_OK, ``⚠️`` menor a
+        UMBRAL_MATERIALIDAD_ALTO, ``🔴`` en el resto (``ℹ️`` sin datos).
+    """
+    if pct is None:
+        return "ℹ️"
+    if pct < UMBRAL_MATERIALIDAD_OK:
+        return "✅"
+    if pct < UMBRAL_MATERIALIDAD_ALTO:
+        return "⚠️"
+    return "🔴"
+
+
+# --------------------------------------------------
+def _caption_resumen(
+    resumen: MetricaControl,
+    control: ControlResumen,
+    base: float | None,
+) -> str:
+    """Texto de estado bajo el ``st.metric`` de la tarjeta.
+
+    Combina los registros con diferencias (estado fila a fila) con el
+    % de materialidad sobre la base del control (semáforo). Sin base
+    calculable se mantiene solo el estado de registros.
+
+    Args:
+        resumen: Métrica calculada del control.
+        control: Descriptor de la tarjeta (etiqueta de la base).
+        base: Total de la columna base o ``None``.
+
+    Returns:
+        Texto del caption.
+    """
+    if not resumen.registros_con_dif:
+        return "✅ Sin diferencias"
+
+    partes = [f"⚠️ {resumen.registros_con_dif} registros con diferencias"]
+    pct = _materialidad_pct(resumen.importe, base)
+    if pct is not None:
+        etiqueta_base = control.base[1]
+        partes.append(f"{_semaforo(pct)} {pct:.2f}% s/ {etiqueta_base}")
+    return " · ".join(partes)
+
+
+# --------------------------------------------------
 def _render_tarjeta(
     control: ControlResumen,
     params: dict[str, Any],
     update_trigger: int,
-) -> None:
+) -> tuple[MetricaControl, float | None] | None:
     """Fetchea el snapshot del control y renderiza su tarjeta de métrica.
 
     Los errores de API se muestran DENTRO de la tarjeta (valor "—" con
@@ -815,6 +979,10 @@ def _render_tarjeta(
             ``ejercicio``).
         update_trigger: Versión de datos que invalida el
             ``@st.cache_data`` del fetch.
+
+    Returns:
+        ``(métrica, base)`` para que el caller arme los gráficos de
+        contexto, o ``None`` cuando no hay métrica (error/sin datos).
     """
     try:
         df = control.fetch(params=params, update_trigger=update_trigger)
@@ -827,7 +995,7 @@ def _render_tarjeta(
             pagina=control.pagina,
             ayuda=control.detalle,
         )
-        return
+        return None
 
     if df is None or df.empty:
         control_metric_card(
@@ -841,7 +1009,7 @@ def _render_tarjeta(
             pagina=control.pagina,
             ayuda=control.detalle,
         )
-        return
+        return None
 
     resumen = control.metrica(df)
     if resumen is None:
@@ -853,19 +1021,106 @@ def _render_tarjeta(
             pagina=control.pagina,
             ayuda=control.detalle,
         )
-        return
+        return None
 
+    base_total = _base_control(df, control)
     control_metric_card(
         titulo=control.titulo,
         icono=control.icono,
         valor=formato_moneda_us(resumen.importe),
-        caption=(
-            f"⚠️ {resumen.registros_con_dif} registros con diferencias"
-            if resumen.registros_con_dif
-            else "✅ Sin diferencias"
-        ),
+        caption=_caption_resumen(resumen, control, base_total),
         pagina=control.pagina,
         ayuda=control.detalle,
+    )
+    return resumen, base_total
+
+
+# --------------------------------------------------
+def _render_evolucion_mensual(resumenes: dict[str, MetricaControl]) -> None:
+    """Gráfico de la diferencia por mes del control elegido.
+
+    Responde si la diferencia es estructural (todos los meses) o
+    puntual (un solo mes). Solo entran los controles con granularidad
+    mensual: los que no tienen ``mes`` (p. ej. ICARO Anual) quedan
+    fuera del selector. Se rinde dentro de la pestaña «📈 Evolución
+    mensual de la diferencia»: el título lo aporta la pestaña.
+
+    Args:
+        resumenes: Métricas calculadas por ``clave`` de control.
+    """
+    con_serie = [
+        control
+        for control in CONTROLES
+        if (resumen := resumenes.get(control.clave)) is not None
+        and resumen.mensual is not None
+    ]
+    if not con_serie:
+        st.info("Ningún control con datos expone desglose por mes.")
+        return
+    seleccion = st.selectbox(
+        "Control",
+        [control.titulo for control in con_serie],
+        key="dashboard_evolucion_control",
+        help="Diferencia total de cada mes del ejercicio filtrado.",
+    )
+    control = next(c for c in con_serie if c.titulo == seleccion)
+    serie = resumenes[control.clave].mensual
+    if serie is None or serie.empty:
+        st.info("Sin serie mensual para este control.")
+        return
+    # sort=False: orden cronológico del índice (01, 02, ...), no
+    # orden por valor.
+    st.bar_chart(serie.sort_index(), sort=False, height=320)
+    st.caption(
+        "Total del ejercicio: "
+        f"{formato_moneda_us(resumenes[control.clave].importe)}"
+    )
+
+
+# --------------------------------------------------
+def _render_participacion_gastos(bases: dict[str, float | None]) -> None:
+    """Gráfico del peso de cada control de gasto sobre el gasto total.
+
+    Visualiza la estructura del gasto (Obras ≈70%, Honorarios y
+    Haberes ≈25%, resto ≈5%) con los datos reales del ejercicio
+    filtrado, no con porcentajes fijos. Solo participan los controles
+    de la familia ``gastos`` (sin ICARO, que verifica obras, ni Banco,
+    que engloba a todos: duplicarían base). Se rinde dentro de la
+    pestaña «💼 Participación en la ejecución de gastos»: el título lo
+    aporta la pestaña.
+
+    Args:
+        bases: Total de la columna base por ``clave`` de control.
+    """
+    gastos = [
+        control
+        for control in CONTROLES
+        if control.familia == FAMILIA_GASTOS and bases.get(control.clave)
+    ]
+    if not gastos:
+        st.info("Sin datos de ejecución para calcular la participación.")
+        return
+    total = sum(bases[control.clave] or 0.0 for control in gastos)
+    if total <= 0:
+        st.info("Sin datos de ejecución para calcular la participación.")
+        return
+    serie = pd.Series(
+        {
+            control.titulo: (bases[control.clave] or 0.0) / total * 100
+            for control in gastos
+        },
+        dtype="float64",
+    ).sort_values(ascending=False)
+    st.bar_chart(
+        serie,
+        horizontal=True,
+        sort=False,  # mantiene el orden descendente calculado arriba
+        height=320,
+        x_label="% del gasto total",
+    )
+    st.caption(
+        "Peso de cada control sobre la suma de sus bases de "
+        "ejecución (columna base de cada tarjeta)."
     )
 
 
@@ -905,11 +1160,9 @@ def render() -> None:
         title="Dashboard",
         endpoint="",
         description=(
-            "Importe total de las diferencias encontradas en cada uno "
-            "de los 11 controles para el ejercicio seleccionado. Con "
-            "**Actualizar** puede descargar todos los reportes "
-            "(Ejecutar) o recalcular los cruces con los datos ya "
-            "cargados (Omitir)."
+            "Diferencias de los 11 controles para el ejercicio "
+            "seleccionado. **Actualizar**: descarga los reportes "
+            "(Ejecutar) o solo recalcula los cruces (Omitir)."
         ),
         filters_config=mis_filtros,
         update_func=lambda: request_siif_sscc_and_sgf_credentials_modal(
@@ -946,16 +1199,15 @@ def render() -> None:
         "ejercicio": ",".join(str(ejercicio) for ejercicio in ejercicios),
     }
 
-    # 5. Grilla de tarjetas (3 por fila = 11) con los snapshots del filtro.
-    # CSS adaptivo del tamaño de los importes: ``st.metric`` trunca el
-    # valor (nowrap + ellipsis) cuando el número no entra en la tarjeta,
-    # en lugar de achicar la fuente. Convertimos la métrica en un
-    # contenedor de queries (``container-type: inline-size``) y medimos
-    # su ancho en ``cqw`` (1% del ancho de la tarjeta): la fuente se
-    # ajusta sola al ancho disponible (techo de 2rem en pantallas
-    # anchas) y el importe nunca se corta, ni en ventanas angostas.
-    # El CSS vive solo durante el run de esta página (cada página
-    # inyecta su propio HTML), por lo que no afecta al resto de la app.
+    # 5. CSS adaptivo del tamaño de los importes: ``st.metric`` trunca el
+    #    valor (nowrap + ellipsis) cuando el número no entra en la tarjeta,
+    #    en lugar de achicar la fuente. Convertimos la métrica en un
+    #    contenedor de queries (``container-type: inline-size``) y medimos
+    #    su ancho en ``cqw`` (1% del ancho de la tarjeta): la fuente se
+    #    ajusta sola al ancho disponible (techo de 2rem en pantallas
+    #    anchas) y el importe nunca se corta, ni en ventanas angostas.
+    #    El CSS vive solo durante el run de esta página (cada página
+    #    inyecta su propio HTML), por lo que no afecta al resto de la app.
     st.markdown(
         """
         <style>
@@ -969,10 +1221,34 @@ def render() -> None:
         """,
         unsafe_allow_html=True,
     )
-    columnas = st.columns(NUM_COLUMNAS)
-    for indice, control in enumerate(CONTROLES):
-        with columnas[indice % NUM_COLUMNAS]:
-            _render_tarjeta(control, params, trigger)
+
+    # 6. Contenido en 3 pestañas: métricas (grilla de 3 columnas = 11),
+    #    evolución mensual y participación en el gasto. ``st.tabs``
+    #    renderiza las 3 en cada run, por lo que la grilla se ejecuta
+    #    primero y alimenta a los gráficos sin llamadas extra a la API.
+    tab_metricas, tab_evolucion, tab_participacion = st.tabs(
+        [
+            "📊 Métricas por control",
+            "📈 Evolución mensual de la diferencia",
+            "💼 Participación en la ejecución de gastos",
+        ]
+    )
+
+    resumenes: dict[str, MetricaControl] = {}
+    bases: dict[str, float | None] = {}
+    with tab_metricas:
+        columnas = st.columns(NUM_COLUMNAS)
+        for indice, control in enumerate(CONTROLES):
+            with columnas[indice % NUM_COLUMNAS]:
+                resultado = _render_tarjeta(control, params, trigger)
+                if resultado is not None:
+                    resumenes[control.clave], bases[control.clave] = resultado
+
+    with tab_evolucion:
+        _render_evolucion_mensual(resumenes)
+
+    with tab_participacion:
+        _render_participacion_gastos(bases)
 
 
 if __name__ == "__main__":
