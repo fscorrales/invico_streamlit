@@ -101,8 +101,7 @@ FILTROS_ICARO: list[dict[str, str]] = [
         "column": "mes",
         "placeholder": "Ej: 03 o 03/2026",
         "help": (
-            "Búsqueda parcial del mes (formato MM/AAAA), sin distinguir "
-            "mayúsculas."
+            "Búsqueda parcial del mes (formato MM/AAAA), sin distinguir mayúsculas."
         ),
     },
     {
@@ -124,9 +123,7 @@ COLUMNAS_SUBTOTALES_CRUCE: tuple[tuple[str, str], ...] = (
     ("icaro_bruto", "Total ICARO Bruto"),
     ("diferencia", "Diferencia"),
 )
-COLUMNAS_SUBTOTALES_SSCC: tuple[tuple[str, str], ...] = (
-    ("importe", "Total Importe"),
-)
+COLUMNAS_SUBTOTALES_SSCC: tuple[tuple[str, str], ...] = (("importe", "Total Importe"),)
 COLUMNAS_SUBTOTALES_ICARO: tuple[tuple[str, str], ...] = (
     ("importe", "Total Importe"),
     ("total_retenciones", "Total Retenciones"),
@@ -190,9 +187,7 @@ def _filtrar_egresos_sscc(df: pd.DataFrame) -> pd.DataFrame:
 
     if not df_filtrado.empty and "importe" in df_filtrado.columns:
         df_filtrado["importe"] = (
-            pd.to_numeric(df_filtrado["importe"], errors="coerce")
-            .fillna(0.0)
-            .abs()
+            pd.to_numeric(df_filtrado["importe"], errors="coerce").fillna(0.0).abs()
         )
 
     return df_filtrado
@@ -376,11 +371,7 @@ def _cruce_mensual(df_sscc: pd.DataFrame, df_icaro: pd.DataFrame) -> pd.DataFram
         + ret_cols
         + ["icaro_neto"]
     )
-    return (
-        cruce.loc[:, orden]
-        .sort_values(claves, kind="stable")
-        .reset_index(drop=True)
-    )
+    return cruce.loc[:, orden].sort_values(claves, kind="stable").reset_index(drop=True)
 
 
 # --------------------------------------------------
@@ -605,8 +596,7 @@ def _render_vista_icaro(comprobantes: pd.DataFrame) -> None:
     """
     if comprobantes.empty:
         st.info(
-            f"No hay comprobantes CYO/PA6 de ICARO en la cta. cte. "
-            f"{CTA_CTE_ICARO}."
+            f"No hay comprobantes CYO/PA6 de ICARO en la cta. cte. {CTA_CTE_ICARO}."
         )
         return
 
@@ -679,7 +669,7 @@ def render(
 
     report_template(
         key=REPORTE,
-        title="Control Banco - Cuenta 130832-03 (ICARO vs SSCC)",
+        title="Control Banco - Cuenta 130832-03",
         endpoint=Endpoints.SSCC_BANCO_INVICO.value,
         description=(
             "Cruce mensual entre los egresos del SSCC Banco INVICO de la "
@@ -763,8 +753,7 @@ def render(
         st.info(f"No hay egresos del SSCC en la cta. cte. {CTA_CTE_SSCC}.")
     if comprobantes.empty:
         st.info(
-            f"No hay comprobantes CYO/PA6 de ICARO en la cta. cte. "
-            f"{CTA_CTE_ICARO}."
+            f"No hay comprobantes CYO/PA6 de ICARO en la cta. cte. {CTA_CTE_ICARO}."
         )
 
     vista = st.radio(
