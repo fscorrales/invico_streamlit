@@ -26,6 +26,12 @@ Cada tarjeta muestra además el % de materialidad de la diferencia
 gráficos de contexto se calculan con los DataFrames ya fetcheados en
 la pestaña de métricas (``@st.cache_data``): sin llamadas extra a la
 API.
+
+Cada tarjeta usa como ``update_trigger`` el contador de SU página de
+control (``{clave}_uploader_iteration``), de modo que al actualizar un
+control desde su propia página (Ejecutar u Omitir) solo esa métrica se
+refresca en el Dashboard; el Actualizar global queda para recalcular
+los 11 cruces de una sola vez.
 """
 
 from collections.abc import Callable
@@ -154,6 +160,9 @@ class ControlResumen(NamedTuple):
             (Control Banco, que engloba a los demás).
         base: ``(columna, etiqueta)`` de la base de ejecución sobre la
             que se calcula el % de materialidad de la diferencia.
+        triggers: Claves ``{clave}_uploader_iteration`` cuyo contador
+            gobierna el ``update_trigger`` del fetch de esta tarjeta
+            (la de su página, o las de toda su familia).
         fetch: Función de servicios que trae el snapshot del control.
         metrica: Función que calcula la métrica desde el DataFrame.
     """
@@ -165,6 +174,7 @@ class ControlResumen(NamedTuple):
     detalle: str
     familia: Literal["ingresos", "gastos", "fondos", "verificacion", "total"]
     base: tuple[str, str]
+    triggers: tuple[str, ...]
     fetch: Callable[..., pd.DataFrame]
     metrica: Callable[[pd.DataFrame], MetricaControl | None]
 
@@ -376,6 +386,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="ingresos",
         base=("recursos_siif", "recursos SIIF"),
+        triggers=("control_recursos",),
         fetch=get_control_recursos,
         metrica=_metrica_recursos,
     ),
@@ -390,6 +401,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="ingresos",
         base=("recurso", "recurso 3%"),
+        triggers=("control_aporte_empresario",),
         fetch=get_control_aporte_empresario,
         metrica=_metrica_aporte_empresario,
     ),
@@ -404,6 +416,11 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="verificacion",
         base=("ejecucion_siif", "ejecución SIIF"),
+        triggers=(
+            "control_icaro_anual",
+            "control_icaro_comprobantes",
+            "control_icaro_pa6",
+        ),
         fetch=get_control_icaro_anual,
         metrica=_metrica_icaro_anual,
     ),
@@ -417,6 +434,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="gastos",
         base=("ejecutado_icaro", "ejecución ICARO"),
+        triggers=("control_obras",),
         fetch=get_control_obras,
         metrica=_metrica_obras,
     ),
@@ -428,6 +446,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         detalle="Importe total de diferencias: ejecutado SIIF - pagado SSCC.",
         familia="gastos",
         base=("ejecutado_siif", "ejecutado SIIF"),
+        triggers=("control_haberes",),
         fetch=get_control_haberes,
         metrica=_metrica_haberes,
     ),
@@ -442,6 +461,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="gastos",
         base=("sgf_importe_bruto", "bruto SGF"),
+        triggers=("control_sgf_vs_slave", "control_siif_vs_slave"),
         fetch=get_control_sgf_vs_slave,
         metrica=_metrica_honorarios,
     ),
@@ -453,6 +473,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         detalle="Importe total de diferencias: dif_gasto_total.",
         familia="gastos",
         base=("siif_gasto_total", "gasto total SIIF"),
+        triggers=("control_viaticos",),
         fetch=get_control_viaticos,
         metrica=_metrica_viaticos,
     ),
@@ -467,6 +488,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="fondos",
         base=("sgf_importe_neto", "neto SGF"),
+        triggers=("control_sgf_vs_sscc", "control_siif_vs_sgf"),
         fetch=get_control_sgf_vs_sscc,
         metrica=_metrica_escribanos,
     ),
@@ -478,6 +500,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         detalle="Importe total de diferencias: ejecutado SIIF - débitos SSCC.",
         familia="gastos",
         base=("ejecutado_siif", "ejecutado SIIF"),
+        triggers=("control_debitos_bancarios",),
         fetch=get_control_debitos_bancarios,
         metrica=_metrica_debitos_bancarios,
     ),
@@ -492,6 +515,12 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="gastos",
         base=("siif_rendido", "SIIF rendido"),
+        triggers=(
+            "control_otros_gastos_siif",
+            "control_otros_gastos_sgf",
+            "control_otros_gastos_cruce_resto",
+            "control_otros_gastos_cruce_mensual",
+        ),
         fetch=get_control_otros_gastos_cruce_mensual,
         metrica=_metrica_otros_gastos,
     ),
@@ -506,6 +535,11 @@ CONTROLES: tuple[ControlResumen, ...] = (
         ),
         familia="total",
         base=("siif_importe", "total SIIF"),
+        triggers=(
+            "control_banco_cruzado",
+            "control_banco_siif",
+            "control_banco_sscc",
+        ),
         fetch=get_control_banco_cruzado,
         metrica=_metrica_banco,
     ),
@@ -878,6 +912,29 @@ def _render_ultimo_proceso() -> None:
 
 
 # --------------------------------------------------
+def _trigger_de(claves: tuple[str, ...]) -> int:
+    """Versión de datos compartida por las claves de página indicadas.
+
+    Cada página de control incrementa ``{clave}_uploader_iteration``
+    cuando termina una actualización (las familias incrementan todas
+    sus pestañas). El Dashboard usa ese mismo contador como
+    ``update_trigger`` de su fetch: así, al actualizar un control
+    desde SU página, solo esa tarjeta hace cache-miss y se refresca,
+    sin pasar por el Actualizar global del Dashboard.
+
+    Args:
+        claves: Claves REPORTE de la pestaña o de la familia.
+
+    Returns:
+        Máximo de los contadores (cambia cuando cualquiera incrementó).
+    """
+    return max(
+        (st.session_state.get(f"{clave}_uploader_iteration", 0) for clave in claves),
+        default=0,
+    )
+
+
+# --------------------------------------------------
 def _base_control(df: pd.DataFrame, control: ControlResumen) -> float | None:
     """Suma la columna base del control (ejecución/recurso total).
 
@@ -1126,19 +1183,16 @@ def _render_participacion_gastos(bases: dict[str, float | None]) -> None:
 
 # --------------------------------------------------
 def render() -> None:
-    """Página del Dashboard: cabecera (título + ejercicio + Actualizar) y grilla."""
-    # 1. Refresco tras una actualización: ANTES de instanciar widgets
+    """Página del Dashboard: cabecera (título + ejercicio + Actualizar) y 3 pestañas."""
+    # 1. Refresco tras el Actualizar GLOBAL: ANTES de instanciar widgets
     #    (mismo patrón que _refresh_family_after_update de las familias).
+    #    Se recalculó todo, así que se limpia TODA la caché: este
+    #    Dashboard y las páginas de control vuelven a leer los snapshots
+    #    frescos (sin esperar el TTL de 1 día de sus @st.cache_data).
+    #    La actualización de UN control desde SU página no pasa por acá:
+    #    su tarjeta se refresca sola vía _trigger_de(control.triggers).
     if st.session_state.get(f"{REPORTE}_automation_success"):
         st.session_state[f"{REPORTE}_automation_success"] = False
-        st.session_state[f"{REPORTE}_uploader_iteration"] = (
-            st.session_state.get(f"{REPORTE}_uploader_iteration", 0) + 1
-        )
-        # Los 11 controles se recalcularon: toda la caché de datos
-        # quedó potencialmente desactualizada (mismo criterio que el
-        # botón "Sincronizar Datos" del sidebar). Así también las
-        # páginas de control muestran los snapshots frescos sin esperar
-        # el TTL de 1 día de sus @st.cache_data.
         st.cache_data.clear()
         st.rerun()
 
@@ -1192,7 +1246,6 @@ def render() -> None:
     if not ejercicios:
         return
 
-    trigger = st.session_state.get(f"{REPORTE}_uploader_iteration", 0)
     params: dict[str, Any] = {
         "limit": 0,
         "queryFilter": "",
@@ -1226,6 +1279,9 @@ def render() -> None:
     #    evolución mensual y participación en el gasto. ``st.tabs``
     #    renderiza las 3 en cada run, por lo que la grilla se ejecuta
     #    primero y alimenta a los gráficos sin llamadas extra a la API.
+    #    Cada tarjeta fetchea con el trigger de SU página (ver
+    #    _trigger_de): al actualizar un control en su página, solo su
+    #    métrica se refresca acá.
     tab_metricas, tab_evolucion, tab_participacion = st.tabs(
         [
             "📊 Métricas por control",
@@ -1240,7 +1296,12 @@ def render() -> None:
         columnas = st.columns(NUM_COLUMNAS)
         for indice, control in enumerate(CONTROLES):
             with columnas[indice % NUM_COLUMNAS]:
-                resultado = _render_tarjeta(control, params, trigger)
+                # Trigger por tarjeta: el de SU página de control (el
+                # máximo de su familia). Al actualizar un control desde
+                # su página, solo esta tarjeta hace cache-miss.
+                resultado = _render_tarjeta(
+                    control, params, _trigger_de(control.triggers)
+                )
                 if resultado is not None:
                     resumenes[control.clave], bases[control.clave] = resultado
 

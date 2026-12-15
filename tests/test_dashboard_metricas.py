@@ -28,6 +28,7 @@ import pandas as pd
 import pytest
 
 from src.pages.dashboard import (
+    CLAVES_CONTROLES,
     CONTROLES,
     FAMILIA_GASTOS,
     MetricaControl,
@@ -429,3 +430,43 @@ def test_familias_y_bases_declaradas() -> None:
     assert por_clave["control_icaro_anual"] == "verificacion"
     assert por_clave["control_escribanos"] == "fondos"
     assert por_clave["control_banco"] == "total"
+
+
+# ──────────────────────────────────────────────
+# Triggers por control (refresco individual)
+# ──────────────────────────────────────────────
+
+
+# --------------------------------------------------
+def test_triggers_declarados_cubren_las_paginas() -> None:
+    """Cada tarjeta declara los triggers de SU página (o familia).
+
+    El Dashboard usa esos contadores como ``update_trigger``: al
+    actualizar un control desde su página, solo su tarjeta hace
+    cache-miss. La unión de todos los triggers debe ser exactamente
+    CLAVES_CONTROLES (los 20 subreportes).
+    """
+    for control in CONTROLES:
+        assert control.triggers
+        for clave in control.triggers:
+            assert clave in CLAVES_CONTROLES
+
+    assert {clave for c in CONTROLES for clave in c.triggers} == set(
+        CLAVES_CONTROLES
+    )
+
+    por_clave = {c.clave: c.triggers for c in CONTROLES}
+    # Familias: la tarjeta observa TODAS sus pestañas (cualquiera puede
+    # haber disparado la actualización).
+    assert set(por_clave["control_banco"]) == {
+        "control_banco_cruzado",
+        "control_banco_siif",
+        "control_banco_sscc",
+    }
+    assert set(por_clave["control_otros_gastos"]) == {
+        "control_otros_gastos_siif",
+        "control_otros_gastos_sgf",
+        "control_otros_gastos_cruce_resto",
+        "control_otros_gastos_cruce_mensual",
+    }
+    assert por_clave["control_obras"] == ("control_obras",)
