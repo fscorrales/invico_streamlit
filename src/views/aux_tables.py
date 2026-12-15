@@ -133,7 +133,11 @@ def report_template(
                 st.error(f"Error al exportar: {e}")
 
     def export_sheet() -> None:
-        """Sube a Google Sheet: el endpoint responde JSON, no binario."""
+        """Sube a Google Sheet: el endpoint encola y responde JSON, no binario.
+
+        La suba real corre como tarea de fondo en el backend, así que al
+        volver del request la hoja todavía puede estar desactualizada.
+        """
         if not all(s[1] is not None for s in selections):
             return
         try:
@@ -145,7 +149,16 @@ def report_template(
             # Solo toast (efímero y sin espacio en el layout): un
             # st.success inline desplazaría hacia abajo la fila de
             # filtros y la tabla de resultados.
-            st.toast("📊 Datos exportados a la Google Sheet.", icon="✅")
+            # El endpoint encola la suba y responde de inmediato (el
+            # trabajo corre como tarea de fondo en el backend), así que
+            # el toast NO significa que la hoja ya esté actualizada:
+            # avisamos explícitamente para que el usuario espere antes
+            # de descargar el .xlsx y no se lleve la versión anterior.
+            st.toast(
+                "📊 Exportación encolada a la Google Sheet. "
+                "Esperá ~1 minuto antes de descargarla.",
+                icon="⏳",
+            )
         except Exception as e:
             st.error(f"Error al exportar: {e}")
 
