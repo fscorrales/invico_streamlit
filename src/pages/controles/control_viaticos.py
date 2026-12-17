@@ -45,12 +45,12 @@ COLUMNAS_MONEDA: tuple[str, ...] = (
     "siif_reversion",
     "siif_saldo_anticipo",
     "siif_reembolso",
-    "siif_gasto_total",
+    "siif_egreso_total",
     "sscc_anticipo",
     "sscc_reversion",
     "sscc_reembolso",
-    "sscc_gasto_total",
-    "dif_gasto_total",
+    "sscc_egreso_total",
+    "dif_egreso_total",
 )
 
 
@@ -143,38 +143,38 @@ def _render_totales_control_viaticos(df: pd.DataFrame) -> None:
     colores en el markup) y los ``title`` nativos del HTML muestran el
     tooltip al hacer hover, sin JS.
 
-    Se suman los valores de las columnas visibles ``siif_gasto_total``
-    y ``sscc_gasto_total`` (con ``parse_moneda_ar``, que acepta tanto el
+    Se suman los valores de las columnas visibles ``siif_egreso_total``
+    y ``sscc_egreso_total`` (con ``parse_moneda_ar``, que acepta tanto el
     número crudo de la API como una cadena ya formateada) y la resta se
     formatea con ``formato_moneda_us``.
 
     Args:
         df: DataFrame del control de viáticos (se espera que tenga las
-            columnas ``siif_gasto_total`` y ``sscc_gasto_total``).
+            columnas ``siif_egreso_total`` y ``sscc_egreso_total``).
     """
-    columnas_requeridas = {"siif_gasto_total", "sscc_gasto_total"}
+    columnas_requeridas = {"siif_egreso_total", "sscc_egreso_total"}
     if not columnas_requeridas.issubset(df.columns):
         return
 
-    total_siif_gasto: float = df["siif_gasto_total"].apply(parse_moneda_ar).sum()
-    total_sscc_gasto: float = df["sscc_gasto_total"].apply(parse_moneda_ar).sum()
-    diferencia: float = total_siif_gasto - total_sscc_gasto
+    total_siif_egreso: float = df["siif_egreso_total"].apply(parse_moneda_ar).sum()
+    total_sscc_egreso: float = df["sscc_egreso_total"].apply(parse_moneda_ar).sum()
+    diferencia: float = total_siif_egreso - total_sscc_egreso
 
     metricas: tuple[tuple[str, float, str], ...] = (
         (
-            "Total SIIF Gasto",
-            total_siif_gasto,
-            "Suma de la columna siif_gasto_total de todas las filas visibles",
+            "Total SIIF Egreso",
+            total_siif_egreso,
+            "Suma de la columna siif_egreso_total de todas las filas visibles",
         ),
         (
-            "Total SSCC Gasto",
-            total_sscc_gasto,
-            "Suma de la columna sscc_gasto_total de todas las filas visibles",
+            "Total SSCC Egreso",
+            total_sscc_egreso,
+            "Suma de la columna sscc_egreso_total de todas las filas visibles",
         ),
         (
             "Diferencia",
             diferencia,
-            "Total SIIF Gasto - Total SSCC Gasto",
+            "Total SIIF Egreso - Total SSCC Egreso",
         ),
     )
 
@@ -205,7 +205,7 @@ def _ordenar_control_viaticos(df: pd.DataFrame) -> pd.DataFrame:
 
     Criterio (en este orden de precedencia):
 
-    1. Primero las filas con ``dif_gasto_total`` distinto de cero (o
+    1. Primero las filas con ``dif_egreso_total`` distinto de cero (o
        nula -> se trata como 0.0 por ``parse_moneda_ar``), ordenadas
        por el valor ABSOLUTO de la diferencia en orden descendente.
        Al usar el absoluto, diferencias de igual magnitud pero signo
@@ -222,19 +222,17 @@ def _ordenar_control_viaticos(df: pd.DataFrame) -> pd.DataFrame:
 
     Args:
         df: DataFrame del control de viáticos (se espera que tenga las
-            columnas ``dif_gasto_total`` y ``nro_expte``).
+            columnas ``dif_egreso_total`` y ``nro_expte``).
 
     Returns:
         DataFrame ordenado (o el original sin cambios si está vacío o
-        no contiene la columna ``dif_gasto_total``).
+        no contiene la columna ``dif_egreso_total``).
     """
-    if df.empty or "dif_gasto_total" not in df.columns:
+    if df.empty or "dif_egreso_total" not in df.columns:
         return df
 
     ordenado = df.copy()
-    abs_dif: pd.Series = (
-        ordenado["dif_gasto_total"].apply(parse_moneda_ar).abs()
-    )
+    abs_dif: pd.Series = ordenado["dif_egreso_total"].apply(parse_moneda_ar).abs()
     ordenado["_abs_dif"] = abs_dif
     # Tolerancia 0.01 (centavo) idéntica a la usada en
     # control_sgf_vs_sscc.py para considerar que hay diferencia real.
@@ -320,7 +318,7 @@ def render() -> None:
     # 2. Mostrar resultados (usando session_state para que no desaparezcan)
     if not df.empty:
         # Reordenamos la grilla: primero las filas con diferencia de
-        # gasto total (por valor absoluto descendente) y, en segundo
+        # egreso total (por valor absoluto descendente) y, en segundo
         # lugar, por nro_expte de menor a mayor.
         df = _ordenar_control_viaticos(df)
 
@@ -344,7 +342,7 @@ def render() -> None:
             columnas_importe=COLUMNAS_MONEDA,
         )
 
-        # Franja de totales: gasto total SIIF vs SSCC y diferencia,
+        # Franja de totales: egreso total SIIF vs SSCC y diferencia,
         # siempre visible fuera de la grilla.
         _render_totales_control_viaticos(df)
 
