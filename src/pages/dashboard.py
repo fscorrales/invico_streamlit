@@ -324,8 +324,8 @@ def _metrica_honorarios(df: pd.DataFrame) -> MetricaControl | None:
 
 # --------------------------------------------------
 def _metrica_viaticos(df: pd.DataFrame) -> MetricaControl | None:
-    """Control Viáticos: suma de la columna ``dif_gasto_total``."""
-    return _metrica_columna(df, "dif_gasto_total")
+    """Control Viáticos: suma de la columna ``dif_egreso_total``."""
+    return _metrica_columna(df, "dif_egreso_total")
 
 
 # --------------------------------------------------
@@ -429,9 +429,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         titulo="Control Obras",
         icono="🔨",
         pagina="src/pages/controles/control_obras.py",
-        detalle=(
-            "Importe total de diferencias: ejecución ICARO - bruto SGF."
-        ),
+        detalle=("Importe total de diferencias: ejecución ICARO - bruto SGF."),
         familia="gastos",
         base=("ejecutado_icaro", "ejecución ICARO"),
         triggers=("control_obras",),
@@ -470,9 +468,9 @@ CONTROLES: tuple[ControlResumen, ...] = (
         titulo="Control Viáticos",
         icono="🚗",
         pagina="src/pages/controles/control_viaticos.py",
-        detalle="Importe total de diferencias: dif_gasto_total.",
+        detalle="Importe total de diferencias: dif_egreso_total.",
         familia="gastos",
-        base=("siif_gasto_total", "gasto total SIIF"),
+        base=("siif_egreso_total", "egreso total SIIF"),
         triggers=("control_viaticos",),
         fetch=get_control_viaticos,
         metrica=_metrica_viaticos,
@@ -529,10 +527,7 @@ CONTROLES: tuple[ControlResumen, ...] = (
         titulo="Control Banco",
         icono="🏦",
         pagina="src/pages/controles/control_banco/control_banco.py",
-        detalle=(
-            "Diferencia entre el total SIIF y el total SSCC del "
-            "Control Cruzado."
-        ),
+        detalle=("Diferencia entre el total SIIF y el total SSCC del Control Cruzado."),
         familia="total",
         base=("siif_importe", "total SIIF"),
         triggers=(
@@ -1129,8 +1124,7 @@ def _render_evolucion_mensual(resumenes: dict[str, MetricaControl]) -> None:
     # orden por valor.
     st.bar_chart(serie.sort_index(), sort=False, height=320)
     st.caption(
-        "Total del ejercicio: "
-        f"{formato_moneda_us(resumenes[control.clave].importe)}"
+        f"Total del ejercicio: {formato_moneda_us(resumenes[control.clave].importe)}"
     )
 
 
