@@ -1,10 +1,13 @@
 """
 Tests de la clasificación de cajas chicas (2.8) vía rfondos04 FAP.
 
-Regla: dentro de 4112-1-1 (pata débito) los ``nro_original`` iguales al
-``nro_fondo`` de las aperturas FAP —sin fondo permanente, glosa
-"FONDO PERM" excluida como en el back de control_otros_gastos— pasan a
-"2.8 Cajas Chicas"; el resto queda en "2.2.2 Pago a Proveedores".
+Regla SIIF: en 4112-1-1 (aperturas, pata débito) y 4111-1-1
+(cierros/RFP), los ``nro_original`` iguales al ``nro_fondo`` de las
+aperturas FAP —sin fondo permanente, glosa "FONDO PERM" excluida como
+en el back de control_otros_gastos— pasan a "2.8 Cajas Chicas"; el
+resto queda en "2.2.2 Pago a Proveedores". En SSCC, el cod 006 con
+concepto "CAJA CHICA" (cierres) también va a 2.8 (regla inline en
+generate_banco_sscc).
 
 Tests puros: DataFrames en memoria y ``fetch_dataframe`` mockeado.
 """
@@ -132,20 +135,35 @@ def test_fetch_vacio_no_levanta_error(
 
 
 # -------------------------------------------------
-def test_marca_4112_1_1_por_nro_fondo() -> None:
-    """Solo 4112-1-1 con nro en FAP; la pata 4112-1-2 y otras ctas no."""
+def test_marca_aperturas_y_cierres_fap() -> None:
+    """4112-1-1 (aperturas) y 4111-1-1 (cierros) con nro en FAP entran;
+    4111-1-1 con nro fuera de FAP, la pata 4112-1-2 y otras ctas no."""
     siif = pd.DataFrame(
         {
-            "cta_contable": ["4112-1-1", "4112-1-1", "4112-1-2", "2111-1-1"],
-            "nro_original": ["73", "80", "73", "73"],
-            "clase": [PROVEEDORES] * 4,
+            "cta_contable": [
+                "4112-1-1",
+                "4111-1-1",
+                "4111-1-1",
+                "4112-1-2",
+                "2111-1-1",
+            ],
+            "nro_original": ["73", "74", "80", "73", "73"],
+            "clase": [PROVEEDORES] * 5,
         }
     )
-    fap = pd.DataFrame({"nro_fondo": ["00073"], "tipo_comprobante": ["FAP"]})
+    fap = pd.DataFrame(
+        {"nro_fondo": ["00073", "74"], "tipo_comprobante": ["FAP", "FAP"]}
+    )
 
     out = _marcar_cajas_chicas_siif(siif, fap)
 
-    assert out["clase"].tolist() == [CAJAS, PROVEEDORES, PROVEEDORES, PROVEEDORES]
+    assert out["clase"].tolist() == [
+        CAJAS,
+        CAJAS,
+        PROVEEDORES,
+        PROVEEDORES,
+        PROVEEDORES,
+    ]
 
 
 # -------------------------------------------------

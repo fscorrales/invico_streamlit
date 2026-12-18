@@ -279,17 +279,22 @@ def _fetch_aperturas_caja_chica_siif(ejercicio: int) -> pd.DataFrame:
 def _marcar_cajas_chicas_siif(
     df: pd.DataFrame, fap_df: pd.DataFrame
 ) -> pd.DataFrame:
-    """Pasa a ``2.8 Cajas Chicas`` las aperturas FAP dentro de 4112-1-1.
+    """Pasa a ``2.8 Cajas Chicas`` las filas FAP en 4112-1-1 y 4111-1-1.
 
-    Regla del control: dentro de la cuenta ``4112-1-1`` (pata DÉBITO del
-    asiento: su imp = −saldo es negativo, igual que el 037 del SSCC)
+    Regla del control: dentro de las cuentas de fondos del libro —
+
+    - ``4112-1-1``: aperturas (pata DÉBITO: imp negativo, igual que el
+      037 del SSCC);
+    - ``4111-1-1``: cierros/reintegros (tipo RFP, imp positivo — ej.
+      asientos "CIERRE CAJA CHICA" del 16/12/2026);
+
     solo los ``nro_original`` iguales al ``nro_fondo`` de las aperturas
-    de caja chica (rfondos04, tipo FAP, sin fondo permanente) van a 2.8;
-    el resto de los registros —incluida la pata ``4112-1-2`` y los demás
-    asientos de fondos permanentes— conserva su clase (4112 se mapea a
-    ``2.2.2 Pago a Proveedores`` en el conditions map). La comparación de
-    nros usa :func:`_normalizar_nro_comprobante` (tolera ``"00073"``,
-    ``73.0`` y ``"73"``).
+    de caja chica (rfondos04, tipo FAP, sin fondo permanente) van a 2.8.
+    El resto de los registros —incluida la pata ``4112-1-2`` y los demás
+    asientos de fondos permanentes— conserva su clase (4111/4112 se
+    mapean a ``2.2.2 Pago a Proveedores`` en el conditions map). La
+    comparación de nros usa :func:`_normalizar_nro_comprobante` (tolera
+    ``"00073"``, ``73.0`` y ``"73"``).
 
     Args:
         df: Libro SIIF del banco (columnas ``cta_contable``,
@@ -320,7 +325,8 @@ def _marcar_cajas_chicas_siif(
         return df
     clave_siif = df["nro_original"].map(_normalizar_nro_comprobante)
     df["clase"] = np.where(
-        (df["cta_contable"] == "4112-1-1") & clave_siif.isin(nros_fondo),
+        df["cta_contable"].isin(["4112-1-1", "4111-1-1"])
+        & clave_siif.isin(nros_fondo),
         Categoria.cajas_chicas.value,
         df["clase"],
     )
@@ -570,11 +576,26 @@ def generate_banco_siif(
         # código 310 en 2122-1-2, ver la regla tras haberes)
         "6121-1-1": Categoria.haberes_erroneos.value,
         # Fondos permanentes y otros pagos a proveedores: las aperturas de
-        # caja chica (rfondos04 FAP sobre 4112-1-1) se reclasifican a 2.8
+        # caja chica (rfondos04 FAP sobre 4112-1-1) y los cierros (RFP
+        # sobre 4111-1-1) se reclasifican a 2.8; el resto queda acá.
+        "4111-1-1": Categoria.proveedores.value,
         "4112-1-1": Categoria.proveedores.value,
         "4112-1-2": Categoria.proveedores.value,
     }
     df["clase"] = df["cta_contable"].map(conditions).fillna(df["clase"])
+
+    ## Aporte Empresario vs Otros Ingresos: ambos ingresos se imputan en
+    ## 5123-1-1, pero los comprobantes CAI (nros 641/642 del 15/12/2026,
+    ## entradas 16907/16908) que se imputan a la cta. cte. 130832-04 son
+    ## Otros Ingresos —el SSCC los ingresa con el cod 057—, no el 3% de
+    ## aporte. La discriminación es la CONJUNCIÓN cta_contable + cta_cte:
+    ## 130832-04 por sí sola es una cta. cte. de haberes (979 de sus 981
+    ## filas del libro), jamás debe usarse sola como gate.
+    df["clase"] = np.where(
+        (df["cta_contable"] == "5123-1-1") & (df["cta_cte"] == "130832-04"),
+        Categoria.otros_ingresos.value,
+        df["clase"],
+    )
 
     ## Aporte Empresario (3% INVICO) — pata de gastos: antes se neteaba
     ## contra el ingreso 5123-1-1 (ambos a 0); ahora queda visible en 1.4.
@@ -888,6 +909,18 @@ def generate_banco_sscc(
     df["clase"] = np.where(
         (df["cod_imputacion"] == "043") & (df["cta_cte"] == "130832-07"),
         Categoria.factureros_epam.value,
+        df["clase"],
+    )
+
+    ## Cierres de caja chica (cod 006 "REINTEGROS VARIOS"): las filas con
+    ## concepto "CAJA CHICA" (cierre mensual de las cajas, imp positivo;
+    ## ej. "CIERRE CAJA CHICA DIC 2026") van a 2.8 junto a las aperturas
+    ## y reintegros del 037. Se gatea por concepto porque "REINTEGROS
+    ## VARIOS" es genérico: un reintegro ajeno a caja chica no debe colarse.
+    df["clase"] = np.where(
+        (df["cod_imputacion"] == "006")
+        & (df["concepto"].fillna("").str.upper().str.contains("CAJA CHICA")),
+        Categoria.cajas_chicas.value,
         df["clase"],
     )
 

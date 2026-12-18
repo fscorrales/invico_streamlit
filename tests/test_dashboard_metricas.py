@@ -167,7 +167,7 @@ def test_icaro_anual_excluye_estructura_354() -> None:
         (_metrica_haberes, "diferencia"),
         (_metrica_debitos_bancarios, "diferencia"),
         (_metrica_honorarios, "dif_importe_bruto"),
-        (_metrica_viaticos, "dif_gasto_total"),
+        (_metrica_viaticos, "dif_egreso_total"),
         (_metrica_escribanos, "dif_importe_neto"),
     ],
 )
