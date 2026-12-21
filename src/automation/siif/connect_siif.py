@@ -634,6 +634,11 @@ async def login(
 
 # --------------------------------------------------
 async def go_to_reports(connect: ConnectSIIF) -> None:
+    # La pestaña de reportes ya quedó abierta al encadenar varios reportes
+    # en la misma sesión (p.ej. rcg01 -> rpa03g -> rfondos04): una segunda
+    # apertura cuelga/timeout en SIIF. Solo se navega si no hay pestaña.
+    if connect.reports_page is not None and not connect.reports_page.is_closed():
+        return
     try:
         btn_reports = connect.home_page.locator("id=pt1:cb12")
         await btn_reports.wait_for()

@@ -85,9 +85,11 @@ class Rfondos04(SIIFReportManager):
             await input_tipo_comprobante.clear()
             await input_tipo_comprobante.fill(tipo_comprobante)
 
-            await btn_get_reporte.click()
-
-            # 1. Esperar la apertura de la ventana (popup) Y el evento de descarga a nivel contexto
+            # 1. Esperar la apertura de la ventana (popup) Y el evento de
+            # descarga a nivel contexto. UN solo click: un click previo
+            # abriría el popup ANTES de registrar expect_page y la espera
+            # colgaría hasta el timeout (rcg01_uejp y gto_rpa03g clickean
+            # una única vez, dentro del expect_page).
             async with self.siif.context.expect_page() as popup_info:
                 await btn_get_reporte.click()
 
