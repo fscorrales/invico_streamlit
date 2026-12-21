@@ -131,8 +131,13 @@ def request_siif_credentials_modal(
 
                 try:
                     results = asyncio.run(run_automation())
-                except RuntimeError:
-                    # Si ya hay un loop corriendo (común en Streamlit)
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatización
+                    # (p.ej. fallo al navegar el SIIF) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
                     loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(loop)
                     results = loop.run_until_complete(run_automation())
@@ -431,8 +436,13 @@ def request_siif_and_sscc_credentials_modal(
 
                 try:
                     results = asyncio.run(run_automation())
-                except RuntimeError:
-                    # Si ya hay un loop corriendo (común en Streamlit)
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatización
+                    # (p.ej. fallo al navegar el SIIF) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
                     loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(loop)
                     results = loop.run_until_complete(run_automation())
@@ -583,8 +593,13 @@ def request_siif_and_sgf_credentials_modal(
 
                 try:
                     results = asyncio.run(run_automation())
-                except RuntimeError:
-                    # Si ya hay un loop corriendo (común en Streamlit)
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatización
+                    # (p.ej. fallo al navegar el SIIF) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
                     loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(loop)
                     results = loop.run_until_complete(run_automation())
@@ -739,8 +754,13 @@ def request_siif_sscc_and_sgf_credentials_modal(
 
                 try:
                     results = asyncio.run(run_automation())
-                except RuntimeError:
-                    # Si ya hay un loop corriendo (común en Streamlit)
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatización
+                    # (p.ej. fallo al navegar el SIIF) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
                     loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(loop)
                     results = loop.run_until_complete(run_automation())
@@ -1675,8 +1695,13 @@ def request_sgv_credentials_modal(
 
                 try:
                     results = asyncio.run(run_automation())
-                except RuntimeError:
-                    # Si ya hay un loop corriendo (común en Streamlit)
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatización
+                    # (p.ej. fallo al navegar el SIIF) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
                     loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(loop)
                     results = loop.run_until_complete(run_automation())
