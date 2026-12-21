@@ -739,12 +739,15 @@ async def close(connect: ConnectSIIF) -> None:
 async def logout(connect: ConnectSIIF) -> None:
     """Cierra la sesión en SIIF y libera la ventana de Chrome del bot."""
     try:
-        if connect.context is not None and not connect.context.is_closed():
+        # NOTA: BrowserContext NO tiene is_closed() en Playwright (solo
+        # Browser y Page). Se hace el click directo y se captura cualquier
+        # PlaywrightError (incluye timeout y conexión CDP ya cerrada).
+        if connect.context is not None and connect.home_page is not None:
             try:
                 btn_logout = connect.home_page.locator("id=pt1:pt_np1:pt_cni1")
                 await btn_logout.click()
                 await connect.home_page.wait_for_load_state("networkidle")
-            except PlaywrightTimeoutError as exc:
+            except PlaywrightError as exc:
                 # La sesión pudo haber caído; se registra y de todos modos
                 # se libera el navegador para no dejar el perfil bloqueado.
                 print(f"AVISO: No se pudo cerrar la sesion en SIIF: {exc}")
