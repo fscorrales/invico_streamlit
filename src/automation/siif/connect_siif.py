@@ -439,6 +439,13 @@ async def _launch_chrome() -> tuple[subprocess.Popen, int]:
             "--no-first-run",
             "--no-default-browser-check",
             "--start-maximized",
+            # SIIF abre pestañas/ventanas nuevas con window.open (p.ej. la
+            # ventana de reportes que consume go_to_reports() vía
+            # expect_page, o determinados enlaces del sistema). Sin este
+            # flag Chrome las bloquea y habría que permitirlas a mano en
+            # cada perfil nuevo. Es el perfil dedicado del bot, no el
+            # Chrome personal del usuario.
+            "--disable-popup-blocking",
             SIIF_URL,
         ]
     )
