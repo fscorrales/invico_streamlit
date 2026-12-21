@@ -184,6 +184,11 @@ def build_navigation() -> None:
                 icon="🏠",
             ),
             st.Page(
+                "src/pages/tablas_auxiliares/sgo/sgo.py",
+                title="SGO",
+                icon="🚧",
+            ),
+            st.Page(
                 "src/pages/tablas_auxiliares/slave/slave.py",
                 title="SLAVE",
                 icon="⛓️",

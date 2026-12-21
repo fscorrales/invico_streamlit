@@ -49,6 +49,8 @@ class BaseAppSettings(BaseSettings):
     SGF_PASSWORD: str | None = None
     SGV_USERNAME: str | None = None
     SGV_PASSWORD: str | None = None
+    SGO_USERNAME: str | None = None
+    SGO_PASSWORD: str | None = None
     BASE_URL: str = (
         "https://fixed-marita-invico-d13e43fa.koyeb.app"  # fallback si falta en .env
     )

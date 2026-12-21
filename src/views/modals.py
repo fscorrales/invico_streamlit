@@ -10,6 +10,7 @@ __all__ = [
     "modal_obras_desactivadas",
     "modal_obras_recuperadas",
     "request_sgv_credentials_modal",
+    "request_sgo_credentials_modal",
 ]
 
 import re
@@ -1740,4 +1741,100 @@ def request_sgv_credentials_modal(
 
         st.write(
             "**Debe esperar a que este MODAL se cierre automáticamente al finalizar la automatización.**"
+        )
+
+
+@st.dialog("Credenciales SGO")
+# --------------------------------------------------
+def request_sgo_credentials_modal(
+    automation_callback: Callable[[str, str, str], None],
+    key: str = "",
+    downloaded_info: str = "-",
+):
+    """
+    Modal reutilizable para solicitar credenciales del SGO
+    (Sistema de Gestion de Obras).
+
+    Son credenciales propias del SGO (distintas de Sist. INVICO).
+    automation_callback recibe (username, password, key).
+    Permite omitir la descarga para no ejecutar la automatizacion.
+    """
+    st.write(
+        "Ingrese sus credenciales del SGO para iniciar la descarga del "
+        "Listado de Obras. El reporte completo demora varios minutos."
+    )
+    username = st.text_input("Usuario SGO", key=f"sgo_user_{key}")
+    password = st.text_input("Contraseña SGO", type="password", key=f"sgo_pass_{key}")
+    st.write("**Reporte a descargar:** " + downloaded_info)
+
+    with st.container(
+        horizontal=True, border=False, horizontal_alignment="center", gap="medium"
+    ):
+        if button_cancel("Cancelar", type="secondary", key=f"{key}_btn_cancel"):
+            st.rerun()  # Cierra el modal de forma segura
+
+        if button_skip(
+            "Omitir",
+            key=f"{key}_btn_skip",
+            help="Saltea la descarga del reporte y actualiza la vista con los datos ya cargados.",
+        ):
+            # No se ejecuta la automatizacion: solo se refresca la vista
+            st.session_state[f"{key}_automation_success"] = True
+            st.rerun()
+
+        if button_robot("Ejecutar", key=f"{key}_btn_robot"):
+            if not username or not password:
+                st.error("Debe ingresar usuario y contraseña.")
+                return
+
+            if automation_callback is None:
+                st.error(
+                    "No hay ninguna automatizacion configurada para este reporte. "
+                    "Utilice 'Omitir' para continuar sin descargar."
+                )
+                return
+
+            try:
+                with st.spinner("Ejecutando automatizacion..."):
+                    st.info(
+                        "Automatizacion iniciada. El Listado de Obras demora "
+                        "bastante en descargar, por favor espere..."
+                    )
+
+                    import asyncio
+                    import sys
+
+                    # SOLUCION PARA WINDOWS
+                    if sys.platform == "win32":
+                        asyncio.set_event_loop_policy(
+                            asyncio.WindowsProactorEventLoopPolicy()
+                        )
+
+                    async def run_automation():
+                        return await automation_callback(username, password, key)
+
+                try:
+                    results = asyncio.run(run_automation())
+                except RuntimeError as exc:
+                    # Solo el conflicto de event loop de Streamlit se
+                    # reintenta: un RuntimeError de la automatizacion
+                    # (p.ej. fallo al navegar el SGO) se propaga y se
+                    # muestra como error, sin re-ejecutar todo el proceso.
+                    if "cannot be called from a running event loop" not in str(exc):
+                        raise
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    results = loop.run_until_complete(run_automation())
+
+                st.success(f"Proceso finalizado: {len(results)} reportes procesados.")
+                st.session_state[f"{key}_automation_success"] = True
+                time.sleep(1)
+                st.rerun()
+
+            except Exception as e:
+                st.error(f"Error durante la automatizacion: {e}")
+                st.session_state[f"{key}_automation_success"] = False
+
+        st.write(
+            "**Debe esperar a que este MODAL se cierre automaticamente al finalizar la automatizacion.**"
         )

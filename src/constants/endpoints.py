@@ -58,3 +58,4 @@ class Endpoints(str, Enum):
     OBRAS_RECUPERADAS = "/sgv/obrasRecuperadas"
     OBRAS_DESACTIVADAS = "/sgv/obrasDesactivadas"
     SALDOS_BARRIOS_EVOLUCION = "/sgv/saldosBarriosEvolucion"
+    SGO_LISTADO_OBRAS = "/sgo/listadoObras"
